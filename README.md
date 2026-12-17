@@ -135,6 +135,7 @@ value is missing or invalid.
 | `DATABASE_URL` | yes | — | PostgreSQL connection for the app and the Prisma CLI |
 | `API_FOOTBALL_KEY` | yes | — | Sent as the `x-apisports-key` header |
 | `API_FOOTBALL_BASE_URL` | no | `https://v3.football.api-sports.io` | API-Football base URL |
+| `API_FOOTBALL_TIMEOUT_MS` | no | `10000` | Timeout per API-Football attempt, 1000–60000 ms. See [Sync schedule](#sync-schedule) for retries |
 | `REDIS_URL` | no | `redis://localhost:6379` | Cache, rate limits and BullMQ |
 | `SYNC_LEAGUE_IDS` | no | `39,140,2` | API-Football league ids to sync (Premier League, La Liga, Champions League). Empty syncs nothing |
 | `SYNC_SEASON` | no | `2024` | Season year for team and fixture sync. The free plan serves 2022–2024 only |
@@ -260,6 +261,16 @@ Subscribing does not check that the match exists. Limits:
 
 With the default three leagues, a quiet day is 18 API-Football requests. Jobs retry three times with
 exponential backoff (5 s, 10 s, 20 s), except live sync, which waits for the next tick.
+
+Each API-Football attempt times out after `API_FOOTBALL_TIMEOUT_MS` (10 s). HTTP 500, 502, 503, 504
+and timeouts are retried up to twice inside one request, after about 1 s and then 3 s with jitter, or
+after `Retry-After` capped at 10 s. A 4xx is never retried. Every retry is a real request against the
+daily quota, and it comes on top of the job retries above. Live sync makes no in-request retries.
+
+Each item in an upstream `response` is checked against the Zod schemas in
+`src/integrations/apiFootball.schemas.ts`. An item that does not match is dropped and logged at warn
+with the failed paths; the valid items are still synced. A malformed response envelope fails the
+request.
 
 ## Tests and CI
 
