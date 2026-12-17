@@ -102,8 +102,20 @@ afterEach(async () => {
   } finally {
     io = undefined;
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
   }
 });
+
+/** Freeze `Date.now()` at the returned clock; move it with `clock.set`. */
+function freezeClock(start = 1_700_000_000_000): { set: (ms: number) => void } {
+  let now = start;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  return {
+    set: (ms) => {
+      now = ms;
+    },
+  };
+}
 
 describe('subscribe:match', () => {
   it('joins the match room for a valid uuid and acks ok', async () => {
@@ -223,6 +235,24 @@ describe('unsubscribe:match', () => {
     expect(await memberIds(server, `match:${matchId}`)).toEqual([]);
   });
 
+  it('treats match ids case-insensitively, using the lowercase room', async () => {
+    const server = await startServer();
+    const client = await connectClient();
+    const matchId = randomUUID();
+    const upper = matchId.toUpperCase();
+
+    await expect(emitWithAck(client, 'subscribe:match', upper)).resolves.toEqual({ ok: true });
+    expect(await memberIds(server, `match:${matchId}`)).toEqual([client.id]);
+    expect(matchRooms(server)).toEqual([`match:${matchId}`]);
+
+    await expect(emitWithAck(client, 'unsubscribe:match', matchId)).resolves.toEqual({ ok: true });
+    expect(await memberIds(server, `match:${matchId}`)).toEqual([]);
+
+    await emitWithAck(client, 'subscribe:match', matchId);
+    await expect(emitWithAck(client, 'unsubscribe:match', upper)).resolves.toEqual({ ok: true });
+    expect(matchRooms(server)).toEqual([]);
+  });
+
   it('refuses a non-uuid with INVALID_MATCH_ID', async () => {
     await startServer();
     const client = await connectClient();
@@ -249,6 +279,7 @@ describe('live-matches room', () => {
 
 describe('per-socket event limiter', () => {
   it('drops the 21st event in 10 s and acks RATE_LIMITED', async () => {
+    freezeClock();
     const server = await startServer();
     const client = await connectClient();
 
@@ -264,25 +295,34 @@ describe('per-socket event limiter', () => {
     expect(await memberIds(server, `match:${matchId}`)).toEqual([]);
   });
 
-  it('opens a new window after eventWindowMs', async () => {
-    const server = await startServer(initializeSocket, { eventsPerWindow: 2, eventWindowMs: 200 });
-    const client = await connectClient();
-
-    await emitWithAck(client, 'subscribe:live-matches');
-    await emitWithAck(client, 'subscribe:live-matches');
-    await expect(emitWithAck(client, 'subscribe:live-matches')).resolves.toEqual({
-      ok: false,
-      code: 'RATE_LIMITED',
+  it('opens a new window exactly eventWindowMs after the window started', async () => {
+    const start = 1_700_000_000_000;
+    const clock = freezeClock(start);
+    const server = await startServer(initializeSocket, {
+      eventsPerWindow: 2,
+      eventWindowMs: 10_000,
     });
+    // The window starts when the socket connects.
+    const client = await connectClient();
+    const limited = { ok: false, code: 'RATE_LIMITED' };
 
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await expect(emitWithAck(client, 'subscribe:live-matches')).resolves.toEqual({ ok: true });
+    await expect(emitWithAck(client, 'subscribe:live-matches')).resolves.toEqual({ ok: true });
+    await expect(emitWithAck(client, 'subscribe:live-matches')).resolves.toEqual(limited);
 
+    clock.set(start + 9_999);
+    await expect(emitWithAck(client, 'subscribe:live-matches')).resolves.toEqual(limited);
+
+    clock.set(start + 10_000);
     const matchId = randomUUID();
     await expect(emitWithAck(client, 'subscribe:match', matchId)).resolves.toEqual({ ok: true });
     expect(await memberIds(server, `match:${matchId}`)).toEqual([client.id]);
+    await expect(emitWithAck(client, 'subscribe:live-matches')).resolves.toEqual({ ok: true });
+    await expect(emitWithAck(client, 'subscribe:live-matches')).resolves.toEqual(limited);
   });
 
   it('keeps a separate budget per socket', async () => {
+    freezeClock();
     await startServer(initializeSocket, { eventsPerWindow: 1 });
     const first = await connectClient();
     const second = await connectClient();
@@ -297,12 +337,18 @@ describe('per-socket event limiter', () => {
 });
 
 describe('connection cap (SOCKET_MAX_CONNECTIONS)', () => {
-  it('refuses connections over the cap with SERVER_FULL and frees the slot on disconnect', async () => {
+  it('refuses the WebSocket handshake over the cap and frees the slot on disconnect', async () => {
     const init = await importInitializeSocketWithEnv({ SOCKET_MAX_CONNECTIONS: '1' });
     const server = await startServer(init);
 
     const first = await connectClient();
-    await expect(connectClient()).rejects.toThrow('SERVER_FULL');
+    // A refused WebSocket upgrade is an HTTP 400 whose body is SERVER_FULL.
+    const refused = await connectClient().catch((err: unknown) => err);
+    expect(refused).toMatchObject({ message: 'websocket error', type: 'TransportError' });
+    expect((refused as { description: { message: string } }).description.message).toBe(
+      'Unexpected server response: 400',
+    );
+    expect(server.engine.clientsCount).toBe(1);
 
     first.disconnect();
     await vi.waitFor(() => {
@@ -310,6 +356,48 @@ describe('connection cap (SOCKET_MAX_CONNECTIONS)', () => {
     });
 
     await expect(connectClient()).resolves.toBeDefined();
+  });
+
+  it('refuses the polling handshake over the cap with 403', async () => {
+    await startServer(initializeSocket, { maxConnections: 1 });
+    await connectClient();
+
+    const refused = await connectClient({ transports: ['polling'] }).catch((err: unknown) => err);
+    expect(refused).toMatchObject({
+      message: 'xhr poll error',
+      type: 'TransportError',
+      description: 403,
+    });
+  });
+
+  it('admits exactly maxConnections of many simultaneous clients', async () => {
+    const server = await startServer(initializeSocket, { maxConnections: 3 });
+
+    const results = await Promise.allSettled(Array.from({ length: 5 }, () => connectClient()));
+
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(3);
+    expect(results.filter((result) => result.status === 'rejected')).toHaveLength(2);
+    expect(server.engine.clientsCount).toBe(3);
+  });
+
+  it('keeps no Engine.IO client for a refused handshake', async () => {
+    const server = await startServer(initializeSocket, { maxConnections: 1 });
+    const engineConnections: unknown[] = [];
+    const engineErrors: { code: number; context: { message?: string } }[] = [];
+    server.engine.on('connection', (conn: unknown) => engineConnections.push(conn));
+    server.engine.on('connection_error', (err: { code: number; context: { message?: string } }) =>
+      engineErrors.push(err),
+    );
+    await connectClient();
+
+    // A raw handshake: no client library that could close anything itself.
+    const response = await fetch(`${baseUrl}${PATH}/?EIO=4&transport=polling`);
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ code: 4, message: 'SERVER_FULL' });
+
+    expect(server.engine.clientsCount).toBe(1);
+    expect(engineConnections).toHaveLength(1);
+    expect(engineErrors).toMatchObject([{ code: 4, context: { message: 'SERVER_FULL' } }]);
   });
 });
 

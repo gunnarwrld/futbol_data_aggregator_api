@@ -81,34 +81,36 @@ export function initializeSocket(
     // Socket.io's defaults, set explicitly
     pingTimeout: 20_000,
     pingInterval: 25_000,
-  };
-
-  if (allowedOrigins.length > 0) {
-    // CORS headers alone do not stop WebSocket upgrades, so refuse the
-    // handshake itself. Clients without an Origin header are not browsers
-    // and are let through, as with the HTTP API.
-    options.allowRequest = (req, callback) => {
+    // Runs on the Engine.IO handshake only. A refusal answers the handshake
+    // (403 for polling, 400 for a WebSocket upgrade) and creates no Engine.IO
+    // client, so refused connections hold nothing and never count.
+    allowRequest: (req, callback) => {
+      // CORS headers alone do not stop WebSocket upgrades, so refuse the
+      // handshake itself. Clients without an Origin header are not browsers
+      // and are let through, as with the HTTP API.
       const origin = req.headers.origin;
-      callback(null, origin === undefined || allowedOrigins.includes(origin));
-    };
-  }
+      if (allowedOrigins.length > 0 && origin !== undefined && !allowedOrigins.includes(origin)) {
+        callback(null, false);
+        return;
+      }
+
+      // Global connection cap. `instance` exists by the time a client connects.
+      const clientsCount = instance.engine.clientsCount;
+      if (clientsCount >= limits.maxConnections) {
+        logger.warn(
+          { clientsCount, maxConnections: limits.maxConnections },
+          'Realtime connection refused: server full',
+        );
+        callback('SERVER_FULL', false);
+        return;
+      }
+
+      callback(null, true);
+    },
+  };
 
   const instance = new SocketIOServer(server, options);
   io = instance;
-
-  // Global connection cap. The engine already counts this connection.
-  instance.use((_socket, next) => {
-    const clientsCount = instance.engine.clientsCount;
-    if (clientsCount > limits.maxConnections) {
-      logger.warn(
-        { clientsCount, maxConnections: limits.maxConnections },
-        'Realtime connection refused: server full',
-      );
-      next(new Error('SERVER_FULL'));
-      return;
-    }
-    next();
-  });
 
   instance.on('connection', (socket) => {
     logger.debug({ socketId: socket.id }, 'Client connected to realtime layer');
@@ -144,7 +146,8 @@ export function initializeSocket(
         return;
       }
 
-      const matchId = parsed.data;
+      // Stored ids and broadcast rooms use lowercase uuids.
+      const matchId = parsed.data.toLowerCase();
       const room = `${MATCH_ROOM_PREFIX}${matchId}`;
       if (!socket.rooms.has(room) && countMatchRooms(socket) >= limits.maxMatchSubscriptions) {
         logger.debug({ socketId: socket.id, matchId }, 'Client hit the match subscription cap');
@@ -166,7 +169,7 @@ export function initializeSocket(
         return;
       }
 
-      const matchId = parsed.data;
+      const matchId = parsed.data.toLowerCase();
       void socket.leave(`${MATCH_ROOM_PREFIX}${matchId}`);
       logger.debug({ socketId: socket.id, matchId }, 'Client unsubscribed from match');
       ack?.({ ok: true });
