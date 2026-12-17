@@ -160,8 +160,10 @@ The Railway hop count is not verified yet (probably 1). Set it in this order:
 
 1. Verify the trusted proxy chain on every ingress path (each public domain and any other route
    into the service). Deploy a temporary log of `req.ips` and the raw `X-Forwarded-For` header,
-   send requests through each path, and count the entries the proxies append. A header the
-   client sends itself must stay in front of those entries.
+   send requests through each path, and count the entries the proxies append. Send some
+   requests with your own `X-Forwarded-For` too: the edge either discards client-supplied
+   entries or leaves them to the left of the entries it appends. Both are fine, because the app
+   only trusts the rightmost `TRUST_PROXY_HOPS` entries.
 2. Set `TRUST_PROXY_HOPS` to that count, and remove the temporary log.
 3. After the deploy, call `/api/v1/leagues` from two networks and compare
    `X-RateLimit-Remaining`: each network should get its own count. This only confirms the
