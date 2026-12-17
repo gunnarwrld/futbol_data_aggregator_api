@@ -87,17 +87,22 @@ enum MatchStatus {
 }
 
 model MatchEvent {
-  id         String   @id @default(uuid())
-  matchId    String
-  teamId     String
-  playerId   String?  // Nullable for events like a manager getting a card
-  eventType  String   // 'GOAL', 'YELLOW_CARD', 'RED_CARD', 'SUBSTITUTION'
-  minute     Int
-  match      Match    @relation(fields: [matchId], references: [id])
-  team       Team     @relation(fields: [teamId], references: [id])
-  player     Player?  @relation(fields: [playerId], references: [id])
-  createdAt  DateTime @default(now())
+  id          String   @id @default(uuid())
+  matchId     String
+  teamId      String
+  playerId    String?  // Nullable for events like a manager getting a card
+  eventType   String   // GOAL, OWN_GOAL, PENALTY_GOAL, MISSED_PENALTY, YELLOW_CARD, SECOND_YELLOW, RED_CARD, CARD, SUBSTITUTION, VAR (see README)
+  minute      Int      // time.elapsed
+  extraMinute Int?     // time.extra: stoppage time, e.g. 4 in 90+4
+  detail      String?  // Raw API-Football detail, e.g. "Missed Penalty". NULL on rows synced before it was stored
+  playerName  String?  // Player name from the event, kept even when the player is not in our database
+  sourceKey   String   // Upstream identity, built in src/services/matchEvent.ts. 'legacy:<id>' on older rows
+  match       Match    @relation(fields: [matchId], references: [id])
+  team        Team     @relation(fields: [teamId], references: [id])
+  player      Player?  @relation(fields: [playerId], references: [id])
+  createdAt   DateTime @default(now())
 
+  @@unique([matchId, sourceKey])
   @@index([matchId])
   @@index([playerId])
 }

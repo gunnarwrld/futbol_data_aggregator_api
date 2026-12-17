@@ -62,8 +62,10 @@ export const matchRepository = {
         homeTeam: { select: { id: true, name: true, shortName: true } },
         awayTeam: { select: { id: true, name: true, shortName: true } },
         events: {
-          orderBy: { minute: 'desc' },
+          // 90+5 is later than 90+2; extraMinute is NULL outside stoppage time.
+          orderBy: [{ minute: 'desc' }, { extraMinute: { sort: 'desc', nulls: 'last' } }],
           take: 5,
+          omit: { sourceKey: true },
         },
       },
     });
@@ -77,7 +79,8 @@ export const matchRepository = {
         homeTeam: true,
         awayTeam: true,
         events: {
-          orderBy: { minute: 'asc' },
+          orderBy: [{ minute: 'asc' }, { extraMinute: { sort: 'asc', nulls: 'first' } }],
+          omit: { sourceKey: true },
         },
       },
     });

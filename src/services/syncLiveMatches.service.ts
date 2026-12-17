@@ -8,7 +8,8 @@ import { config } from '../config/index.js';
 import { logger } from '../config/logger.js';
 import { prisma } from '../config/database.js';
 import { getSocketIO } from '../config/socket.js';
-import { MatchStatus } from '@prisma/client';
+import { type MatchEvent, MatchStatus } from '@prisma/client';
+import { mapEventType, matchEventSourceKey } from './matchEvent.js';
 import { createMatchStatusMapper } from './matchStatus.js';
 import {
   LIVE_EMPTY_CATALOG_BACKOFF_MS,
@@ -24,26 +25,82 @@ import {
   type ApiFootballResponse,
 } from '../types/index.js';
 
-/**
- * Map API-Football event types to our schema event types.
- */
-const EVENT_TYPE_MAP: Record<string, string> = {
-  Goal: 'GOAL',
-  Card: 'CARD', // Further refined by detail (Yellow/Red)
-  subst: 'SUBSTITUTION',
-  Var: 'VAR',
-};
+/** Event fields that may change after the first report and are updated in place. */
+type MutableEventFields = Pick<MatchEvent, 'playerId' | 'eventType' | 'detail' | 'playerName'>;
+
+/** A stored event as sent to clients: every column except the internal `sourceKey`. */
+type PublicMatchEvent = Omit<MatchEvent, 'sourceKey'>;
+
+type EventWrite =
+  | { outcome: 'created' | 'updated'; event: PublicMatchEvent }
+  | { outcome: 'unchanged' };
+
+function sameMutableFields(stored: MutableEventFields, next: MutableEventFields): boolean {
+  return (
+    stored.playerId === next.playerId &&
+    stored.eventType === next.eventType &&
+    stored.detail === next.detail &&
+    stored.playerName === next.playerName
+  );
+}
 
 /**
- * Refine card events into specific types based on the detail field.
+ * Store one upstream event, keyed by `(matchId, sourceKey)`.
+ *
+ * The insert is `INSERT ... ON CONFLICT DO NOTHING RETURNING`, so of two
+ * workers syncing the same payload exactly one gets the row back and reports
+ * `created`. A conflict means the event is already stored: its mutable fields
+ * are then compared and, if they changed, written with a compare-and-set
+ * `updateMany` that only matches the values read. Of two workers seeing the
+ * same correction only one gets `count: 1` and reports `updated`.
  */
-function mapEventType(type: string, detail: string): string {
-  if (type === 'Card') {
-    if (detail.toLowerCase().includes('yellow')) return 'YELLOW_CARD';
-    if (detail.toLowerCase().includes('red')) return 'RED_CARD';
-    return 'CARD';
+async function writeMatchEvent(data: Omit<MatchEvent, 'id' | 'createdAt'>): Promise<EventWrite> {
+  const [created] = await prisma.matchEvent.createManyAndReturn({
+    data: [data],
+    skipDuplicates: true,
+    omit: { sourceKey: true },
+  });
+
+  if (created) {
+    return { outcome: 'created', event: created };
   }
-  return EVENT_TYPE_MAP[type] ?? type.toUpperCase();
+
+  const stored = await prisma.matchEvent.findUnique({
+    where: { matchId_sourceKey: { matchId: data.matchId, sourceKey: data.sourceKey } },
+    omit: { sourceKey: true },
+  });
+
+  if (!stored) {
+    // Events are never deleted by the sync, so the conflicting row should exist.
+    throw new Error(`Match event ${data.sourceKey} conflicted on insert but was not found`);
+  }
+
+  const next: MutableEventFields = {
+    playerId: data.playerId,
+    eventType: data.eventType,
+    detail: data.detail,
+    playerName: data.playerName,
+  };
+
+  if (sameMutableFields(stored, next)) {
+    return { outcome: 'unchanged' };
+  }
+
+  const { count } = await prisma.matchEvent.updateMany({
+    where: {
+      id: stored.id,
+      playerId: stored.playerId,
+      eventType: stored.eventType,
+      detail: stored.detail,
+      playerName: stored.playerName,
+    },
+    data: next,
+  });
+
+  // count 0: another worker applied a change first and reports it.
+  return count === 1
+    ? { outcome: 'updated', event: { ...stored, ...next } }
+    : { outcome: 'unchanged' };
 }
 
 /**
@@ -73,6 +130,12 @@ function mapEventType(type: string, detail: string): string {
  * Each live fixture's status goes through `createMatchStatusMapper`, so a
  * fixture at half-time (`HT`) or suspended (`SUSP`) is stored as `PAUSED`.
  * Goals are stored as received; `null` stays `null`.
+ *
+ * Each fixture's events are stored once per match under `matchEventSourceKey`
+ * (unique with `matchId` in the database) and broadcast as `match:event` only
+ * by the worker whose insert created the row. A later change to a stored
+ * event's type, detail or player is written in place and broadcast as
+ * `match:event:updated`. Stored events missing from a later payload are kept.
  *
  * When a request is made, `live` is the watched ids joined with hyphens
  * (`live=39-140-2`), not `live=all`.
@@ -297,41 +360,35 @@ export const syncLiveMatchesService = {
                 playerId = player?.id ?? null;
               }
 
-              // Upsert event by match + team + minute + type to avoid duplicates
-              const eventType = mapEventType(event.type, event.detail);
-
-              // Check if this event already exists
-              const existing = await prisma.matchEvent.findFirst({
-                where: {
-                  matchId: existingMatch.id,
-                  teamId: team.id,
-                  minute: event.time.elapsed,
-                  eventType,
-                },
+              const result = await writeMatchEvent({
+                matchId: existingMatch.id,
+                teamId: team.id,
+                sourceKey: matchEventSourceKey(event),
+                minute: event.time.elapsed,
+                extraMinute: event.time.extra,
+                playerId,
+                eventType: mapEventType(event.type, event.detail),
+                detail: event.detail,
+                playerName: event.player.name,
               });
 
-              if (!existing) {
-                const newMatchEvent = await prisma.matchEvent.create({
-                  data: {
-                    matchId: existingMatch.id,
-                    teamId: team.id,
-                    playerId,
-                    eventType,
-                    minute: event.time.elapsed,
-                  },
-                });
+              if (result.outcome === 'unchanged') continue;
 
-                // Broadcast new event
-                try {
-                  const io = getSocketIO();
-                  io.to(`match:${existingMatch.id}`).emit('match:event', newMatchEvent);
-                  io.to('live-matches').emit('match:event', newMatchEvent);
-                } catch {
-                  logger.warn('Socket.io not initialized or failed to emit');
-                }
-
-                events++;
+              // A new event is broadcast once as match:event. A stored event
+              // whose type, detail or player changed upstream (e.g. a goal
+              // corrected to an own goal) is broadcast as match:event:updated
+              // with the same payload shape, so clients can replace it by id.
+              const eventName =
+                result.outcome === 'created' ? 'match:event' : 'match:event:updated';
+              try {
+                const io = getSocketIO();
+                io.to(`match:${existingMatch.id}`).emit(eventName, result.event);
+                io.to('live-matches').emit(eventName, result.event);
+              } catch {
+                logger.warn('Socket.io not initialized or failed to emit');
               }
+
+              if (result.outcome === 'created') events++;
             } catch (err) {
               logger.error(
                 { err, fixtureId: item.fixture.id, event },

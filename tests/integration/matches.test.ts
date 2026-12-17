@@ -24,6 +24,7 @@ async function seedMatch(status: MatchStatus, minute?: number) {
         teamId: home.id,
         eventType: 'GOAL',
         minute,
+        sourceKey: `test:${minute}`,
       },
     });
   }
@@ -72,8 +73,19 @@ describe('matches API', () => {
     });
     await prisma.matchEvent.createMany({
       data: [
-        { matchId: included.id, teamId: home.id, eventType: 'GOAL', minute: 40 },
-        { matchId: included.id, teamId: away.id, eventType: 'GOAL', minute: 10 },
+        { matchId: included.id, teamId: home.id, eventType: 'GOAL', minute: 40, sourceKey: 'a' },
+        { matchId: included.id, teamId: away.id, eventType: 'GOAL', minute: 10, sourceKey: 'b' },
+        {
+          matchId: included.id,
+          teamId: home.id,
+          eventType: 'PENALTY_GOAL',
+          minute: 90,
+          extraMinute: 4,
+          detail: 'Penalty',
+          playerName: 'Pepe',
+          sourceKey: 'c',
+        },
+        { matchId: included.id, teamId: away.id, eventType: 'GOAL', minute: 90, sourceKey: 'd' },
       ],
     });
 
@@ -87,9 +99,23 @@ describe('matches API', () => {
     const detail = await request(app).get(`/api/v1/matches/${included.id}`);
     expect(detail.status).toBe(200);
     expect(detail.body.data.league.id).toBe(league.id);
-    expect(detail.body.data.events.map((event: { minute: number }) => event.minute)).toEqual([
-      10, 40,
+    // Stoppage time sorts after its minute: 90 before 90+4.
+    const events = detail.body.data.events as {
+      minute: number;
+      extraMinute: number | null;
+    }[];
+    expect(events.map((event) => [event.minute, event.extraMinute])).toEqual([
+      [10, null],
+      [40, null],
+      [90, null],
+      [90, 4],
     ]);
+    expect(detail.body.data.events[3]).toMatchObject({
+      eventType: 'PENALTY_GOAL',
+      detail: 'Penalty',
+      playerName: 'Pepe',
+    });
+    expect(detail.body.data.events[3]).not.toHaveProperty('sourceKey');
   });
 
   it('filters by every status value, including POSTPONED', async () => {
