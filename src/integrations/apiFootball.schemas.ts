@@ -20,13 +20,25 @@ import { z } from 'zod';
  * `parameters` is an empty array when the request had no query string.
  */
 export const apiFootballEnvelopeSchema = z.object({
-  get: z.string().optional(),
-  parameters: z.union([z.record(z.string(), z.unknown()), z.array(z.unknown())]).optional(),
+  get: z.string(),
+  parameters: z.union([z.record(z.string(), z.unknown()), z.array(z.unknown())]),
   errors: z.union([z.record(z.string(), z.unknown()), z.array(z.unknown())]),
   results: z.number(),
-  paging: z.object({ current: z.number(), total: z.number() }).optional(),
+  paging: z.object({ current: z.number(), total: z.number() }),
   response: z.array(z.unknown()),
 });
+
+/** Largest value of a PostgreSQL `integer` (int4) column. */
+const INT4_MAX = 2_147_483_647;
+
+/**
+ * Upstream id stored in an int4 column. Integers only: Prisma would round a
+ * fractional id and link the row to the wrong record.
+ */
+const idSchema = z.int().min(1).max(INT4_MAX);
+
+/** Score, goal count or minute stored in an int4 column. */
+const countSchema = z.int().min(0).max(INT4_MAX);
 
 /**
  * League item from GET /leagues.
@@ -34,7 +46,7 @@ export const apiFootballEnvelopeSchema = z.object({
  */
 export const apiFootballLeagueSchema = z.looseObject({
   league: z.looseObject({
-    id: z.number(),
+    id: idSchema,
     name: z.string(),
     type: z.string(), // "League" | "Cup"
     logo: z.string(),
@@ -60,7 +72,7 @@ export const apiFootballLeagueSchema = z.looseObject({
  */
 export const apiFootballTeamSchema = z.looseObject({
   team: z.looseObject({
-    id: z.number(),
+    id: idSchema,
     name: z.string(),
     code: z.string().nullable(), // Short name, e.g. "POR"
     country: z.string(),
@@ -69,7 +81,7 @@ export const apiFootballTeamSchema = z.looseObject({
     logo: z.string(),
   }),
   venue: z.looseObject({
-    id: z.number().nullable(),
+    id: idSchema.nullable(),
     name: z.string().nullable(),
     address: z.string().nullable(),
     city: z.string().nullable(),
@@ -80,7 +92,7 @@ export const apiFootballTeamSchema = z.looseObject({
 });
 
 const fixtureTeamSchema = z.looseObject({
-  id: z.number(),
+  id: idSchema,
   name: z.string(),
   logo: z.string(),
   winner: z.boolean().nullable(),
@@ -92,10 +104,12 @@ const fixtureTeamSchema = z.looseObject({
  */
 export const apiFootballFixtureSchema = z.looseObject({
   fixture: z.looseObject({
-    id: z.number(),
+    id: idSchema,
     referee: z.string().nullable(),
     timezone: z.string(),
-    date: z.string(), // ISO 8601
+    // ISO 8601 with an offset. Zod also rejects impossible days such as Feb 30,
+    // which `new Date()` would roll over into March.
+    date: z.iso.datetime({ offset: true }),
     timestamp: z.number(),
     status: z.looseObject({
       long: z.string(), // "Match Finished", "Not Started", etc.
@@ -104,7 +118,7 @@ export const apiFootballFixtureSchema = z.looseObject({
     }),
   }),
   league: z.looseObject({
-    id: z.number(),
+    id: idSchema,
     name: z.string(),
     country: z.string(),
     logo: z.string(),
@@ -117,8 +131,8 @@ export const apiFootballFixtureSchema = z.looseObject({
     away: fixtureTeamSchema,
   }),
   goals: z.looseObject({
-    home: z.number().nullable(),
-    away: z.number().nullable(),
+    home: countSchema.nullable(),
+    away: countSchema.nullable(),
   }),
 });
 
@@ -128,16 +142,16 @@ export const apiFootballFixtureSchema = z.looseObject({
  */
 export const apiFootballFixtureEventSchema = z.looseObject({
   time: z.looseObject({
-    elapsed: z.number(),
-    extra: z.number().nullable(),
+    elapsed: countSchema,
+    extra: countSchema.nullable(),
   }),
   team: z.looseObject({
-    id: z.number(),
+    id: idSchema,
     name: z.string(),
     logo: z.string(),
   }),
   player: z.looseObject({
-    id: z.number().nullable(),
+    id: idSchema.nullable(),
     name: z.string().nullable(),
   }),
   type: z.string(), // "Goal", "Card", "subst", "Var"

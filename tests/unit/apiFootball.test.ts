@@ -69,7 +69,7 @@ describe('apiFootball', () => {
     };
     fetchMock.mockResolvedValue(jsonResponse(payload));
 
-    await expect(apiFootball.get('/status')).resolves.toEqual(payload);
+    await expect(apiFootball.get('/status')).resolves.toEqual({ ...payload, dropped: 0 });
     await expect(apiFootball.getStatus()).resolves.toEqual(payload);
   });
 
@@ -378,6 +378,16 @@ describe('apiFootball resilience', () => {
       expect(fetchMock).toHaveBeenCalledOnce();
     });
 
+    it.each([Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5, 6])(
+      'rejects retries: %s before any request',
+      async (retries) => {
+        await expect(apiFootball.get('/fixtures', undefined, { retries })).rejects.toThrow(
+          RangeError,
+        );
+        expect(fetchMock).not.toHaveBeenCalled();
+      },
+    );
+
     it('makes retries + 1 calls for a custom retry count', async () => {
       fetchMock.mockResolvedValue(statusResponse(502));
 
@@ -450,18 +460,21 @@ describe('apiFootball resilience', () => {
       );
     });
 
-    it('falls back to the backoff when Retry-After is not valid', async () => {
-      fetchMock
-        .mockResolvedValueOnce(statusResponse(503, { 'Retry-After': 'soon' }))
-        .mockResolvedValueOnce(okResponse(envelope([])));
+    it.each(['soon', '-1', '1.5', 'Foo, 99 Bar 2015 07:28:00 GMT'])(
+      'falls back to the backoff when Retry-After is %s',
+      async (retryAfter) => {
+        fetchMock
+          .mockResolvedValueOnce(statusResponse(503, { 'Retry-After': retryAfter }))
+          .mockResolvedValueOnce(okResponse(envelope([])));
 
-      const request = apiFootball.get('/fixtures');
-      await vi.advanceTimersByTimeAsync(999);
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(fetchMock).toHaveBeenCalledTimes(2);
-      await expect(request).resolves.toMatchObject({ response: [] });
-    });
+        const request = apiFootball.get('/fixtures');
+        await vi.advanceTimersByTimeAsync(999);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        await expect(request).resolves.toMatchObject({ response: [] });
+      },
+    );
   });
 });
 
@@ -489,9 +502,65 @@ describe('apiFootball schema validation', () => {
     );
 
     expect(data.response).toHaveLength(3);
+    expect(data.dropped).toBe(0);
     expect(data.response.map((item) => item.fixture.status.short)).toEqual(['FT', '1H', 'NS']);
     expect(data.response[0]).toHaveProperty('score.fulltime.home', 1);
     expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, (fixture: Record<string, any>) => void]>([
+    ['a fractional fixture id', (f) => (f.fixture.id = 1208022.5)],
+    ['an id above the int4 range', (f) => (f.teams.home.id = 2_147_483_648)],
+    ['a zero team id', (f) => (f.teams.away.id = 0)],
+    ['a negative score', (f) => (f.goals.home = -1)],
+    ['a fractional score', (f) => (f.goals.away = 0.5)],
+    ['an impossible date', (f) => (f.fixture.date = '2024-02-30T15:00:00+00:00')],
+    ['a date without an offset', (f) => (f.fixture.date = '2024-08-17T11:30:00')],
+  ])('drops only the fixture with %s', async (_case, corrupt) => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    const [first, second] = structuredClone(recordedFixtures.response) as [
+      Record<string, any>,
+      Record<string, any>,
+    ];
+    corrupt(second);
+    fetchMock.mockResolvedValue(okResponse(envelope([first, second])));
+
+    const data = await apiFootball.get('/fixtures', undefined, {
+      schema: apiFootballFixtureSchema,
+    });
+
+    expect(data.response.map((item) => item.fixture.id)).toEqual([1208021]);
+    expect(data.dropped).toBe(1);
+    expect(warnSpy).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a fractional or negative event minute', async () => {
+    vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    const event = {
+      time: { elapsed: 23, extra: null },
+      team: { id: 33, name: 'Manchester United', logo: '' },
+      player: { id: 55, name: 'Player' },
+      type: 'Goal',
+      detail: 'Normal Goal',
+      comments: null,
+    };
+    fetchMock.mockResolvedValue(
+      okResponse(
+        envelope([
+          event,
+          { ...event, time: { elapsed: 23.5, extra: null } },
+          { ...event, time: { elapsed: 90, extra: -2 } },
+          { ...event, player: { id: 1.5, name: 'Player' } },
+        ]),
+      ),
+    );
+
+    const data = await apiFootball.get('/fixtures/events', undefined, {
+      schema: apiFootballFixtureEventSchema,
+    });
+
+    expect(data.response).toEqual([event]);
+    expect(data.dropped).toBe(3);
   });
 
   it('accepts fixture.status.elapsed: null', async () => {
@@ -605,6 +674,9 @@ describe('apiFootball schema validation', () => {
     ['response is not an array', { ...envelope([]), response: { fixture: 1 } }],
     ['results is missing', { errors: [], response: [] }],
     ['errors has the wrong type', { ...envelope([]), errors: 'none' }],
+    ['get is missing', { ...envelope([]), get: undefined }],
+    ['parameters is missing', { ...envelope([]), parameters: undefined }],
+    ['paging is missing', { ...envelope([]), paging: undefined }],
     ['the body is not an object', ['not', 'an', 'envelope']],
   ])('throws without retrying when %s', async (_case, body) => {
     vi.spyOn(logger, 'error').mockImplementation(() => undefined);

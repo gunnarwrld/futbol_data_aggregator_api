@@ -76,6 +76,8 @@ const RETRYABLE_STATUSES = new Set([500, 502, 503, 504]);
  * 100 requests a day and every attempt counts, so keep this small.
  */
 const DEFAULT_RETRIES = 2;
+/** Upper bound for `options.retries`; anything above would burn the quota. */
+const MAX_RETRIES = 5;
 const FIRST_RETRY_DELAY_MS = 1_000;
 const LATER_RETRY_DELAY_MS = 3_000;
 /** Spread each backoff by ±25% so parallel jobs do not retry in lockstep. */
@@ -91,8 +93,9 @@ export interface ApiFootballGetOptions<T> {
    */
   schema?: z.ZodType<T>;
   /**
-   * Extra attempts after an HTTP 500/502/503/504 or a timeout. Defaults to 2.
-   * Every attempt is a real upstream request against the daily quota.
+   * Extra attempts after an HTTP 500/502/503/504 or a timeout: an integer
+   * from 0 to 5, default 2. Every attempt is a real upstream request against
+   * the daily quota.
    */
   retries?: number;
 }
@@ -142,7 +145,8 @@ export const apiFootball = {
    * @param endpoint - API endpoint path (e.g., '/leagues', '/fixtures')
    * @param params - Query parameters
    * @param options - Item schema and retry count
-   * @returns Parsed API-Football response with only the valid items
+   * @returns Parsed API-Football response with only the valid items, and
+   *   `dropped` set to the number of items that failed the schema
    *
    * @example
    * ```ts
@@ -156,7 +160,15 @@ export const apiFootball = {
     params?: Record<string, string | number>,
     options: ApiFootballGetOptions<T> = {},
   ): Promise<ApiFootballResponse<T>> {
-    const body = await request(endpoint, params, options.retries ?? DEFAULT_RETRIES);
+    const retries = options.retries ?? DEFAULT_RETRIES;
+    // A caller bug, not an upstream failure: NaN or Infinity would lift the limit.
+    if (!Number.isInteger(retries) || retries < 0 || retries > MAX_RETRIES) {
+      throw new RangeError(
+        `API-Football retries must be an integer from 0 to ${MAX_RETRIES}, got ${String(retries)}`,
+      );
+    }
+
+    const body = await request(endpoint, params, retries);
 
     throwOnApiErrors(endpoint, body);
 
@@ -173,12 +185,14 @@ export const apiFootball = {
       ? validItems(endpoint, envelope.data.response, options.schema)
       : (envelope.data.response as T[]);
 
+    const dropped = envelope.data.response.length - items.length;
+
     logger.debug(
-      { endpoint, results: envelope.data.results, valid: items.length },
+      { endpoint, results: envelope.data.results, valid: items.length, dropped },
       'API-Football response received',
     );
 
-    return { ...envelope.data, response: items };
+    return { ...envelope.data, response: items, dropped };
   },
 
   /**
@@ -224,7 +238,7 @@ async function request(
     });
   }
 
-  const maxAttempts = Math.max(0, Math.trunc(retries)) + 1;
+  const maxAttempts = retries + 1;
 
   for (let attempt = 1; ; attempt++) {
     logger.debug({ endpoint, params, attempt }, 'API-Football request');
@@ -304,15 +318,26 @@ function backoffDelayMs(attempt: number): number {
   return Math.round(base * (1 - RETRY_JITTER + Math.random() * 2 * RETRY_JITTER));
 }
 
+/** IMF-fixdate, the HTTP date format servers must send (RFC 9110). */
+const HTTP_DATE = /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+
 /**
- * `Retry-After` as delay-seconds or an HTTP date, capped at
- * `MAX_RETRY_AFTER_MS`. Returns undefined when absent or unparseable.
+ * `Retry-After` as unsigned delay-seconds or an HTTP date, capped at
+ * `MAX_RETRY_AFTER_MS`. Returns undefined when absent or in any other form
+ * (`-1`, `1.5`), which `Date.parse` would otherwise read as a date in 2001.
  */
 function parseRetryAfterMs(header: string | null): number | undefined {
   if (header === null) return undefined;
 
   const value = header.trim();
-  const delayMs = /^\d+$/.test(value) ? Number(value) * 1_000 : Date.parse(value) - Date.now();
+  let delayMs: number;
+  if (/^\d+$/.test(value)) {
+    delayMs = Number(value) * 1_000;
+  } else if (HTTP_DATE.test(value)) {
+    delayMs = Date.parse(value) - Date.now();
+  } else {
+    return undefined;
+  }
   if (Number.isNaN(delayMs)) return undefined;
 
   return Math.min(Math.max(delayMs, 0), MAX_RETRY_AFTER_MS);

@@ -105,6 +105,8 @@ export interface ApiFootballResponse<T> extends Omit<
   'response'
 > {
   response: T[];
+  /** Items `apiFootball.get` dropped because they failed the item schema. */
+  dropped?: number;
 }
 
 /* ── API-Football Domain Types ──────────────────────────── */
