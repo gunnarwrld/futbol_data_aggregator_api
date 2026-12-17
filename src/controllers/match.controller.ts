@@ -1,4 +1,5 @@
 import { type Request, type Response } from 'express';
+import { type MatchStatus } from '@prisma/client';
 import { matchService } from '../services/match.service.js';
 import { apiResponse } from '../utils/apiResponse.js';
 import { catchAsync } from '../utils/catchAsync.js';
@@ -17,7 +18,8 @@ export const matchController = {
     const filters = {
       leagueId: req.query.leagueId as string | undefined,
       teamId: req.query.teamId as string | undefined,
-      status: req.query.status as string | undefined,
+      // Checked against MatchStatus by matchListQuerySchema in the route.
+      status: req.query.status as MatchStatus | undefined,
       startDate: req.query.startDate ? new Date(req.query.startDate as string) : undefined,
       endDate: req.query.endDate ? new Date(req.query.endDate as string) : undefined,
     };

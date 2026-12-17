@@ -134,6 +134,18 @@ export const apiFootballFixtureSchema = z.looseObject({
     home: countSchema.nullable(),
     away: countSchema.nullable(),
   }),
+  // Only the shoot-out score is read. Optional so a fixture without a score
+  // block is still synced; halftime, fulltime and extratime pass through.
+  score: z
+    .looseObject({
+      penalty: z
+        .looseObject({
+          home: countSchema.nullable(),
+          away: countSchema.nullable(),
+        })
+        .optional(),
+    })
+    .optional(),
 });
 
 /**

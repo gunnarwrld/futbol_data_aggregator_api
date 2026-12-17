@@ -1,6 +1,6 @@
 import { prisma } from '../config/database.js';
 import { type PaginationOptions, type PaginatedResult } from '../types/index.js';
-import { type Match, type Prisma } from '@prisma/client';
+import { MatchStatus, type Match, type Prisma } from '@prisma/client';
 
 export const matchRepository = {
   async findAll(
@@ -8,7 +8,7 @@ export const matchRepository = {
     filters?: {
       leagueId?: string;
       teamId?: string;
-      status?: string;
+      status?: MatchStatus;
       startDate?: Date;
       endDate?: Date;
     },
@@ -54,7 +54,8 @@ export const matchRepository = {
   async findLiveMatches(): Promise<Match[]> {
     return prisma.match.findMany({
       where: {
-        status: { in: ['LIVE', 'IN_PLAY', 'PAUSED'] }, // Adjust based on API-Football statuses
+        // Started and not over: in play, or at half-time / suspended.
+        status: { in: [MatchStatus.LIVE, MatchStatus.PAUSED] },
       },
       orderBy: { matchDate: 'desc' },
       include: {

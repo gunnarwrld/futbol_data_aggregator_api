@@ -34,9 +34,15 @@ export const validateRequest = (target: ValidationTarget, schema: ZodType) => {
     try {
       const parsed = schema.parse(req[target]);
 
-      // Replace the raw data with the parsed (and possibly transformed) data
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-explicit-any
-      (req as any)[target] = parsed;
+      // Replace the raw data with the parsed (and possibly transformed) data.
+      // Express 5 defines req.query as a getter only, so plain assignment
+      // throws; an own property on the request shadows it.
+      Object.defineProperty(req, target, {
+        value: parsed,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
 
       next();
     } catch (error) {

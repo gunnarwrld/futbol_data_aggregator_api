@@ -53,9 +53,12 @@ model Match {
   homeTeamId  String
   awayTeamId  String
   matchDate   DateTime     // Used by cron worker to trigger live polling
-  status      String       // 'SCHEDULED', 'LIVE', 'FINISHED'
-  homeScore   Int          @default(0)
-  awayScore   Int          @default(0)
+  status      MatchStatus  @default(SCHEDULED)
+  statusShort String?      // Raw API-Football code, e.g. "NS", "HT", "PST". NULL on rows synced before it was stored
+  homeScore   Int?         // NULL until the match has a score (API-Football sends null before kickoff)
+  awayScore   Int?
+  penaltyHome Int?         // Shoot-out score (score.penalty), set only when the match went to penalties
+  penaltyAway Int?
   league      League       @relation(fields: [leagueId], references: [id])
   homeTeam    Team         @relation("HomeTeam", fields: [homeTeamId], references: [id])
   awayTeam    Team         @relation("AwayTeam", fields: [awayTeamId], references: [id])
@@ -68,6 +71,19 @@ model Match {
   @@index([homeTeamId])
   @@index([awayTeamId])
   @@index([status])
+}
+
+// Normalized match status. API-Football short codes map onto these in
+// src/services/matchStatus.ts; the raw code is kept in Match.statusShort.
+enum MatchStatus {
+  SCHEDULED // TBD, NS
+  LIVE      // 1H, 2H, ET, P, LIVE
+  PAUSED    // HT, BT, SUSP, INT
+  FINISHED  // FT, AET, PEN
+  POSTPONED // PST
+  CANCELLED // CANC
+  ABANDONED // ABD
+  AWARDED   // AWD, WO
 }
 
 model MatchEvent {

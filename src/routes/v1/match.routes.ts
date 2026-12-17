@@ -1,7 +1,21 @@
 import { Router } from 'express';
+import { MatchStatus } from '@prisma/client';
+import { z } from 'zod';
 import { matchController } from '../../controllers/match.controller.js';
 import { cacheMiddleware } from '../../middleware/cache.js';
 import { requireApiKey } from '../../middleware/requireApiKey.js';
+import { validateRequest } from '../../middleware/validateRequest.js';
+
+/**
+ * `?status=` must be a `MatchStatus` value, or empty for no filter. Other
+ * query parameters pass through unchanged to the controller.
+ */
+const matchListQuerySchema = z.looseObject({
+  status: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.enum(MatchStatus).optional(),
+  ),
+});
 
 const router = Router();
 
@@ -13,7 +27,11 @@ router.get('/:id', cacheMiddleware(60, 'matches'), matchController.findById);
 
 router
   .route('/')
-  .get(cacheMiddleware(120, 'matches'), matchController.findAll)
+  .get(
+    validateRequest('query', matchListQuerySchema),
+    cacheMiddleware(120, 'matches'),
+    matchController.findAll,
+  )
   .post(requireApiKey, matchController.create);
 
 router

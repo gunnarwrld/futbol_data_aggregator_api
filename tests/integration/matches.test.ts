@@ -1,10 +1,11 @@
 import request from 'supertest';
+import { type MatchStatus } from '@prisma/client';
 import { describe, expect, it } from 'vitest';
 import { prisma } from '../../src/config/database.js';
 import { app } from '../../src/app.js';
 import { apiKeyHeader, createLeague, createMatch, createTeam } from './fixtures.js';
 
-async function seedMatch(status: string, minute?: number) {
+async function seedMatch(status: MatchStatus, minute?: number) {
   const league = await createLeague();
   const home = await createTeam({ name: `Home ${status}`, shortName: status.slice(0, 3) });
   const away = await createTeam({ name: `Away ${status}`, shortName: `A${status.slice(0, 2)}` });
@@ -30,19 +31,19 @@ async function seedMatch(status: string, minute?: number) {
 }
 
 describe('matches API', () => {
-  it('returns live, in-play, and paused matches with their latest events', async () => {
+  it('returns live and paused matches with their latest events', async () => {
     await seedMatch('LIVE', 12);
-    await seedMatch('IN_PLAY');
     await seedMatch('PAUSED');
     await seedMatch('FINISHED', 90);
     await seedMatch('SCHEDULED');
+    await seedMatch('POSTPONED');
 
     const response = await request(app).get('/api/v1/matches/live');
 
     expect(response.status).toBe(200);
     expect(response.headers['x-cache']).toBe('MISS');
     const statuses = response.body.data.map((match: { status: string }) => match.status).sort();
-    expect(statuses).toEqual(['IN_PLAY', 'LIVE', 'PAUSED']);
+    expect(statuses).toEqual(['LIVE', 'PAUSED']);
     const live = response.body.data.find((match: { status: string }) => match.status === 'LIVE');
     expect(live.events).toHaveLength(1);
     expect(live.homeTeam.shortName).toBe('LIV');
@@ -89,6 +90,111 @@ describe('matches API', () => {
     expect(detail.body.data.events.map((event: { minute: number }) => event.minute)).toEqual([
       10, 40,
     ]);
+  });
+
+  it('filters by every status value, including POSTPONED', async () => {
+    const league = await createLeague();
+    const home = await createTeam({ name: 'Home', shortName: 'HOM' });
+    const away = await createTeam({ name: 'Away', shortName: 'AWY' });
+    const postponed = await createMatch({
+      leagueId: league.id,
+      homeTeamId: home.id,
+      awayTeamId: away.id,
+      status: 'POSTPONED',
+    });
+    await createMatch({
+      leagueId: league.id,
+      homeTeamId: home.id,
+      awayTeamId: away.id,
+      status: 'SCHEDULED',
+    });
+    await createMatch({
+      leagueId: league.id,
+      homeTeamId: home.id,
+      awayTeamId: away.id,
+      status: 'ABANDONED',
+      homeScore: 1,
+      awayScore: 0,
+    });
+
+    const response = await request(app).get('/api/v1/matches?status=POSTPONED');
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.map((match: { id: string }) => match.id)).toEqual([postponed.id]);
+    expect(response.body.meta.total).toBe(1);
+
+    const abandoned = await request(app).get('/api/v1/matches?status=ABANDONED');
+    expect(abandoned.body.data).toEqual([
+      expect.objectContaining({ status: 'ABANDONED', homeScore: 1, awayScore: 0 }),
+    ]);
+
+    const unfiltered = await request(app).get('/api/v1/matches?status=');
+    expect(unfiltered.status).toBe(200);
+    expect(unfiltered.body.meta.total).toBe(3);
+  });
+
+  it('rejects an unknown status filter with 400 and does not cache it', async () => {
+    const response = await request(app).get('/api/v1/matches?status=BOGUS');
+
+    expect(response.status).toBe(400);
+    // Rejected before the cache middleware runs.
+    expect(response.headers['x-cache']).toBeUndefined();
+    expect(response.body).toEqual({
+      success: false,
+      error: expect.objectContaining({
+        message: 'Validation failed',
+        code: 'BAD_REQUEST',
+        statusCode: 400,
+        details: { status: [expect.any(String)] },
+      }),
+    });
+
+    // Old free-text values are rejected too.
+    expect((await request(app).get('/api/v1/matches?status=IN_PLAY')).status).toBe(400);
+    expect((await request(app).get('/api/v1/matches?status=live')).status).toBe(400);
+    expect((await request(app).get('/api/v1/matches?status=LIVE&status=PAUSED')).status).toBe(400);
+  });
+
+  it('returns null scores for a match that has not started', async () => {
+    const league = await createLeague();
+    const home = await createTeam({ name: 'Home', shortName: 'HOM' });
+    const away = await createTeam({ name: 'Away', shortName: 'AWY' });
+    const match = await createMatch({
+      leagueId: league.id,
+      homeTeamId: home.id,
+      awayTeamId: away.id,
+    });
+
+    const list = await request(app).get('/api/v1/matches?status=SCHEDULED');
+    expect(list.status).toBe(200);
+    expect(list.body.data[0]).toEqual(
+      expect.objectContaining({
+        id: match.id,
+        status: 'SCHEDULED',
+        statusShort: null,
+        homeScore: null,
+        awayScore: null,
+        penaltyHome: null,
+        penaltyAway: null,
+      }),
+    );
+
+    const detail = await request(app).get(`/api/v1/matches/${match.id}`);
+    expect(detail.body.data).toEqual(expect.objectContaining({ homeScore: null, awayScore: null }));
+  });
+
+  it('rejects an unknown status at the database level', async () => {
+    const league = await createLeague();
+    const home = await createTeam({ name: 'Home', shortName: 'HOM' });
+    const away = await createTeam({ name: 'Away', shortName: 'AWY' });
+
+    await expect(
+      prisma.$executeRaw`
+        INSERT INTO "Match" ("id", "leagueId", "homeTeamId", "awayTeamId", "matchDate", "status", "updatedAt")
+        VALUES ('bogus-status', ${league.id}, ${home.id}, ${away.id}, now(), 'BOGUS', now())
+      `,
+    ).rejects.toThrow(/MatchStatus|enum/);
+    expect(await prisma.match.count()).toBe(0);
   });
 
   it('creates and updates a match through the HTTP API', async () => {

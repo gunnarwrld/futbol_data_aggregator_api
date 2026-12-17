@@ -301,7 +301,7 @@ describe('sync quota', () => {
       expect(prisma.match.findFirst).toHaveBeenCalledWith({
         where: {
           leagueId: { in: ['league-1'] },
-          status: { in: ['LIVE', 'SCHEDULED'] },
+          status: { in: ['LIVE', 'PAUSED', 'SCHEDULED'] },
           matchDate: {
             gte: expect.any(Date),
             lte: expect.any(Date),

@@ -8,6 +8,8 @@ import { config } from '../config/index.js';
 import { logger } from '../config/logger.js';
 import { prisma } from '../config/database.js';
 import { getSocketIO } from '../config/socket.js';
+import { MatchStatus } from '@prisma/client';
+import { createMatchStatusMapper } from './matchStatus.js';
 import {
   LIVE_EMPTY_CATALOG_BACKOFF_MS,
   LIVE_IDLE_BACKOFF_MS,
@@ -55,14 +57,22 @@ function mapEventType(type: string, detail: string): string {
  * - `SYNC_LEAGUE_IDS` is empty
  * - a backoff window is open (idle, empty database, or 403/429)
  * - none of the watched leagues are stored yet
- * - no watched match is `LIVE` or `SCHEDULED` inside the kickoff window
+ * - no watched match is `LIVE`, `PAUSED` or `SCHEDULED` inside the kickoff
+ *   window. `POSTPONED`, `CANCELLED`, `ABANDONED`, `AWARDED` and `FINISHED`
+ *   matches never cause a request.
  *
  * A `LIVE` row whose kickoff is older than that window is not a reason to
- * call API-Football. `syncLive` only writes `LIVE` for fixtures still in the
- * live feed, so those rows would otherwise stay `LIVE` until the 6-hour
- * match sync. They are set to `FINISHED` locally first. An empty live
- * payload then cannot keep spending a request every 10 minutes, including
- * when that match sync stops on HTTP 429.
+ * call API-Football. `syncLive` only writes fixtures still in the live feed,
+ * so those rows would otherwise stay `LIVE` until the 6-hour match sync.
+ * They are set to `FINISHED` locally first. An empty live payload then cannot
+ * keep spending a request every 10 minutes, including when that match sync
+ * stops on HTTP 429. A `PAUSED` row past the window is left alone: a
+ * suspended or interrupted match may resume, so only the 6-hour match sync
+ * changes it. Outside the window it does not cause a request either.
+ *
+ * Each live fixture's status goes through `createMatchStatusMapper`, so a
+ * fixture at half-time (`HT`) or suspended (`SUSP`) is stored as `PAUSED`.
+ * Goals are stored as received; `null` stays `null`.
  *
  * When a request is made, `live` is the watched ids joined with hyphens
  * (`live=39-140-2`), not `live=all`.
@@ -120,10 +130,10 @@ export const syncLiveMatchesService = {
     const finishedStale = await prisma.match.updateMany({
       where: {
         leagueId: { in: watchedLeagueIds },
-        status: 'LIVE',
+        status: MatchStatus.LIVE,
         matchDate: { lt: windowStart },
       },
-      data: { status: 'FINISHED' },
+      data: { status: MatchStatus.FINISHED },
     });
 
     if (finishedStale.count > 0) {
@@ -137,7 +147,7 @@ export const syncLiveMatchesService = {
     const candidate = await prisma.match.findFirst({
       where: {
         leagueId: { in: watchedLeagueIds },
-        status: { in: ['LIVE', 'SCHEDULED'] },
+        status: { in: [MatchStatus.LIVE, MatchStatus.PAUSED, MatchStatus.SCHEDULED] },
         matchDate: { gte: windowStart, lte: windowEnd },
       },
       select: { id: true },
@@ -193,6 +203,7 @@ export const syncLiveMatchesService = {
     let updated = 0;
     let events = 0;
     let errors = dropped;
+    const toMatchStatus = createMatchStatusMapper();
 
     for (const item of liveFixtures) {
       try {
@@ -210,20 +221,26 @@ export const syncLiveMatchesService = {
           continue;
         }
 
-        const newHomeScore = item.goals.home ?? 0;
-        const newAwayScore = item.goals.away ?? 0;
+        // The live feed also returns fixtures at half-time or suspended (PAUSED).
+        // An unknown code keeps the stored status.
+        const newStatus = toMatchStatus(item.fixture.status.short) ?? existingMatch.status;
+        const newHomeScore = item.goals.home;
+        const newAwayScore = item.goals.away;
         const hasScoreChanged =
           existingMatch.homeScore !== newHomeScore ||
           existingMatch.awayScore !== newAwayScore ||
-          existingMatch.status !== 'LIVE';
+          existingMatch.status !== newStatus;
 
         // Update score and status
         const updatedMatch = await prisma.match.update({
           where: { id: existingMatch.id },
           data: {
-            status: 'LIVE',
+            status: newStatus,
+            statusShort: item.fixture.status.short,
             homeScore: newHomeScore,
             awayScore: newAwayScore,
+            penaltyHome: item.score?.penalty?.home ?? null,
+            penaltyAway: item.score?.penalty?.away ?? null,
           },
         });
 
@@ -235,7 +252,7 @@ export const syncLiveMatchesService = {
               matchId: updatedMatch.id,
               homeScore: newHomeScore,
               awayScore: newAwayScore,
-              status: 'LIVE',
+              status: newStatus,
             };
 
             // Broadcast to specific match room

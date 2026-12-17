@@ -4,39 +4,9 @@ import { invalidateCache } from '../middleware/cache.js';
 import { config } from '../config/index.js';
 import { logger } from '../config/logger.js';
 import { prisma } from '../config/database.js';
+import { MatchStatus } from '@prisma/client';
+import { createMatchStatusMapper } from './matchStatus.js';
 import { type ApiFootballFixture } from '../types/index.js';
-
-/**
- * API-Football fixture status → our schema status mapping.
- *
- * API-Football uses short codes like "NS", "1H", "FT".
- * We normalize these to our three canonical statuses.
- */
-const STATUS_MAP: Record<string, string> = {
-  // Not started
-  TBD: 'SCHEDULED',
-  NS: 'SCHEDULED',
-  // In progress
-  '1H': 'LIVE',
-  HT: 'LIVE',
-  '2H': 'LIVE',
-  ET: 'LIVE',
-  BT: 'LIVE',
-  P: 'LIVE',
-  SUSP: 'LIVE',
-  INT: 'LIVE',
-  LIVE: 'LIVE',
-  // Finished
-  FT: 'FINISHED',
-  AET: 'FINISHED',
-  PEN: 'FINISHED',
-  // Cancelled / Postponed
-  PST: 'SCHEDULED',
-  CANC: 'FINISHED',
-  ABD: 'FINISHED',
-  AWD: 'FINISHED',
-  WO: 'FINISHED',
-};
 
 /**
  * Match Sync Service.
@@ -47,6 +17,10 @@ const STATUS_MAP: Record<string, string> = {
  * An empty list makes no requests. The season year is `SYNC_SEASON`
  * (default 2024) so the Free plan can serve fixture data. A 403 or 429
  * stops the loop.
+ *
+ * Statuses come from `createMatchStatusMapper`; the raw code is stored in
+ * `statusShort`. Goals are stored as received, so a match that has not
+ * started has `null` scores, not 0-0.
  *
  * API-Football endpoint: GET /fixtures?league={id}&season={year}
  * Schedule: Every 6 hours (catches newly scheduled fixtures)
@@ -76,6 +50,7 @@ export const syncMatchesService = {
 
     let synced = 0;
     let errors = 0;
+    const toMatchStatus = createMatchStatusMapper();
 
     for (const league of leagues) {
       if (!league.externalId) continue;
@@ -112,7 +87,16 @@ export const syncMatchesService = {
               continue;
             }
 
-            const status = STATUS_MAP[item.fixture.status.short] ?? 'SCHEDULED';
+            // null for an unknown code: SCHEDULED on create, stored status kept on update.
+            const status = toMatchStatus(item.fixture.status.short);
+            const fields = {
+              matchDate: new Date(item.fixture.date),
+              statusShort: item.fixture.status.short,
+              homeScore: item.goals.home,
+              awayScore: item.goals.away,
+              penaltyHome: item.score?.penalty?.home ?? null,
+              penaltyAway: item.score?.penalty?.away ?? null,
+            };
 
             await prisma.match.upsert({
               where: { externalId: item.fixture.id },
@@ -121,16 +105,12 @@ export const syncMatchesService = {
                 leagueId: league.id,
                 homeTeamId: homeTeam.id,
                 awayTeamId: awayTeam.id,
-                matchDate: new Date(item.fixture.date),
-                status,
-                homeScore: item.goals.home ?? 0,
-                awayScore: item.goals.away ?? 0,
+                status: status ?? MatchStatus.SCHEDULED,
+                ...fields,
               },
               update: {
-                matchDate: new Date(item.fixture.date),
-                status,
-                homeScore: item.goals.home ?? 0,
-                awayScore: item.goals.away ?? 0,
+                ...(status ? { status } : {}),
+                ...fields,
               },
             });
 

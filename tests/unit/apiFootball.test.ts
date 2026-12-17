@@ -542,6 +542,12 @@ describe('apiFootball schema validation', () => {
     ['a zero team id', (f) => (f.teams.away.id = 0)],
     ['a negative score', (f) => (f.goals.home = -1)],
     ['a fractional score', (f) => (f.goals.away = 0.5)],
+    ['a negative shoot-out score', (f) => (f.score = { penalty: { home: -1, away: 0 } })],
+    ['a fractional shoot-out score', (f) => (f.score = { penalty: { home: 4, away: 2.5 } })],
+    [
+      'a shoot-out score above the int4 range',
+      (f) => (f.score = { penalty: { home: 2_147_483_648, away: 0 } }),
+    ],
     ['an impossible date', (f) => (f.fixture.date = '2024-02-30T15:00:00+00:00')],
     ['a date without an offset', (f) => (f.fixture.date = '2024-08-17T11:30:00')],
   ])('drops only the fixture with %s', async (_case, corrupt) => {

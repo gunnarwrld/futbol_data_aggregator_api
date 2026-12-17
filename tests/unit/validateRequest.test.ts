@@ -38,6 +38,21 @@ describe('validateRequest', () => {
     expect(params.req.params).toEqual({ name: 'Liga', season: 2023 });
   });
 
+  it('replaces a getter-only query, as Express 5 defines req.query', () => {
+    const proto = Object.defineProperty({}, 'query', {
+      get: () => ({ name: 'Liga', season: '2022' }),
+      configurable: true,
+      enumerable: true,
+    });
+    const req = Object.create(proto) as Request;
+    const next = vi.fn();
+
+    validateRequest('query', schema)(req, {} as Response, next as NextFunction);
+
+    expect(next).toHaveBeenCalledWith();
+    expect(req.query).toEqual({ name: 'Liga', season: 2022 });
+  });
+
   it('turns a Zod failure into a 400 AppError with field details', () => {
     const { next } = run('body', { name: '', season: 'nope' });
 
