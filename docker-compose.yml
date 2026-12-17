@@ -38,6 +38,7 @@ services:
       REDIS_URL: redis://redis:6379
       API_FOOTBALL_KEY: ${API_FOOTBALL_KEY:-your_api_key_here}
       API_FOOTBALL_BASE_URL: ${API_FOOTBALL_BASE_URL:-https://v3.football.api-sports.io}
+      API_FOOTBALL_TIMEOUT_MS: ${API_FOOTBALL_TIMEOUT_MS:-10000}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-0}
       CORS_ORIGINS: ${CORS_ORIGINS:-}

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { prisma } from '../../src/config/database.js';
 import { apiFootball } from '../../src/integrations/apiFootball.js';
+import { apiFootballFixtureSchema } from '../../src/integrations/apiFootball.schemas.js';
 import { invalidateCache } from '../../src/middleware/cache.js';
 import { syncMatchesService } from '../../src/services/syncMatches.service.js';
 
@@ -85,7 +86,11 @@ describe('syncMatchesService', () => {
 
     const result = await syncMatchesService.syncAll();
 
-    expect(apiFootball.get).toHaveBeenCalledWith('/fixtures', { league: 94, season: 2024 });
+    expect(apiFootball.get).toHaveBeenCalledWith(
+      '/fixtures',
+      { league: 94, season: 2024 },
+      { schema: apiFootballFixtureSchema },
+    );
     expect(result).toEqual({ synced: 5, errors: 0 });
     const statuses = vi.mocked(prisma.match.upsert).mock.calls.map((call) => {
       const arg = call[0] as { create: { externalId: number; status: string; homeScore: number } };
@@ -114,9 +119,13 @@ describe('syncMatchesService', () => {
     vi.mocked(prisma.match.upsert).mockRejectedValue(new Error('conflict'));
 
     await expect(syncMatchesService.syncAll()).resolves.toEqual({ synced: 0, errors: 2 });
-    expect(apiFootball.get).toHaveBeenCalledWith('/fixtures', {
-      league: 94,
-      season: 2024,
-    });
+    expect(apiFootball.get).toHaveBeenCalledWith(
+      '/fixtures',
+      {
+        league: 94,
+        season: 2024,
+      },
+      { schema: apiFootballFixtureSchema },
+    );
   });
 });

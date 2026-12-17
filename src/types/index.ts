@@ -1,4 +1,12 @@
 import { type Request, type Response, type NextFunction } from 'express';
+import { type z } from 'zod';
+import {
+  type apiFootballEnvelopeSchema,
+  type apiFootballFixtureEventSchema,
+  type apiFootballFixtureSchema,
+  type apiFootballLeagueSchema,
+  type apiFootballTeamSchema,
+} from '../integrations/apiFootball.schemas.js';
 
 /* ── API Response Types ──────────────────────────────────── */
 
@@ -82,18 +90,20 @@ export interface PaginatedResult<T> {
 
 /* ── API-Football Types ──────────────────────────────────── */
 
+/*
+ * Inferred from the Zod schemas in `src/integrations/apiFootball.schemas.ts`,
+ * which `apiFootball.get` checks at runtime, so the types cannot drift from
+ * what is validated. Objects are loose: extra upstream fields are typed
+ * `unknown`.
+ */
+
 /**
  * Generic API-Football response wrapper.
  */
-export interface ApiFootballResponse<T> {
-  get: string;
-  parameters: Record<string, string>;
-  errors: Record<string, string> | unknown[];
-  results: number;
-  paging: {
-    current: number;
-    total: number;
-  };
+export interface ApiFootballResponse<T> extends Omit<
+  z.infer<typeof apiFootballEnvelopeSchema>,
+  'response'
+> {
   response: T[];
 }
 
@@ -103,116 +113,22 @@ export interface ApiFootballResponse<T> {
  * League response from GET /leagues.
  * @see https://www.api-football.com/documentation-v3#tag/Leagues
  */
-export interface ApiFootballLeague {
-  league: {
-    id: number;
-    name: string;
-    type: string; // "League" | "Cup"
-    logo: string;
-  };
-  country: {
-    name: string;
-    code: string | null;
-    flag: string | null;
-  };
-  seasons: {
-    year: number;
-    start: string;
-    end: string;
-    current: boolean;
-  }[];
-}
+export type ApiFootballLeague = z.infer<typeof apiFootballLeagueSchema>;
 
 /**
  * Team response from GET /teams.
  * @see https://www.api-football.com/documentation-v3#tag/Teams
  */
-export interface ApiFootballTeam {
-  team: {
-    id: number;
-    name: string;
-    code: string | null; // Short name, e.g. "POR"
-    country: string;
-    founded: number | null;
-    national: boolean;
-    logo: string;
-  };
-  venue: {
-    id: number | null;
-    name: string | null;
-    address: string | null;
-    city: string | null;
-    capacity: number | null;
-    surface: string | null;
-    image: string | null;
-  };
-}
+export type ApiFootballTeam = z.infer<typeof apiFootballTeamSchema>;
 
 /**
  * Fixture (match) response from GET /fixtures.
  * @see https://www.api-football.com/documentation-v3#tag/Fixtures
  */
-export interface ApiFootballFixture {
-  fixture: {
-    id: number;
-    referee: string | null;
-    timezone: string;
-    date: string; // ISO 8601
-    timestamp: number;
-    status: {
-      long: string; // "Match Finished", "Not Started", etc.
-      short: string; // "FT", "NS", "1H", "2H", "HT", "LIVE", etc.
-      elapsed: number | null;
-    };
-  };
-  league: {
-    id: number;
-    name: string;
-    country: string;
-    logo: string;
-    flag: string | null;
-    season: number;
-    round: string;
-  };
-  teams: {
-    home: {
-      id: number;
-      name: string;
-      logo: string;
-      winner: boolean | null;
-    };
-    away: {
-      id: number;
-      name: string;
-      logo: string;
-      winner: boolean | null;
-    };
-  };
-  goals: {
-    home: number | null;
-    away: number | null;
-  };
-}
+export type ApiFootballFixture = z.infer<typeof apiFootballFixtureSchema>;
 
 /**
  * Fixture event response from GET /fixtures/events.
  * @see https://www.api-football.com/documentation-v3#tag/Fixtures/operation/get-fixtures-events
  */
-export interface ApiFootballFixtureEvent {
-  time: {
-    elapsed: number;
-    extra: number | null;
-  };
-  team: {
-    id: number;
-    name: string;
-    logo: string;
-  };
-  player: {
-    id: number | null;
-    name: string | null;
-  };
-  type: string; // "Goal", "Card", "subst", "Var"
-  detail: string; // "Normal Goal", "Yellow Card", "Red Card", "Substitution 1", etc.
-  comments: string | null;
-}
+export type ApiFootballFixtureEvent = z.infer<typeof apiFootballFixtureEventSchema>;

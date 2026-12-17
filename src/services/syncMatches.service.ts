@@ -1,4 +1,5 @@
 import { apiFootball, isApiFootballAuthOrQuotaError } from '../integrations/apiFootball.js';
+import { apiFootballFixtureSchema } from '../integrations/apiFootball.schemas.js';
 import { invalidateCache } from '../middleware/cache.js';
 import { config } from '../config/index.js';
 import { logger } from '../config/logger.js';
@@ -80,10 +81,11 @@ export const syncMatchesService = {
       if (!league.externalId) continue;
 
       try {
-        const response = await apiFootball.get<ApiFootballFixture>('/fixtures', {
-          league: league.externalId,
-          season: seasonYear,
-        });
+        const response = await apiFootball.get<ApiFootballFixture>(
+          '/fixtures',
+          { league: league.externalId, season: seasonYear },
+          { schema: apiFootballFixtureSchema },
+        );
 
         for (const item of response.response) {
           try {

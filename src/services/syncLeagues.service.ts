@@ -1,4 +1,5 @@
 import { apiFootball, isApiFootballAuthOrQuotaError } from '../integrations/apiFootball.js';
+import { apiFootballLeagueSchema } from '../integrations/apiFootball.schemas.js';
 import { leagueRepository } from '../repositories/league.repository.js';
 import { invalidateCache } from '../middleware/cache.js';
 import { config } from '../config/index.js';
@@ -42,7 +43,11 @@ export const syncLeaguesService = {
       let response: ApiFootballResponse<ApiFootballLeague>;
 
       try {
-        response = await apiFootball.get<ApiFootballLeague>('/leagues', { id });
+        response = await apiFootball.get<ApiFootballLeague>(
+          '/leagues',
+          { id },
+          { schema: apiFootballLeagueSchema },
+        );
       } catch (err) {
         errors++;
 

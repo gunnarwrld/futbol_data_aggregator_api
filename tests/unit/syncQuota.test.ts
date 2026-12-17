@@ -66,6 +66,11 @@ vi.mock('../../src/integrations/apiFootball.js', async () => {
 import { config } from '../../src/config/index.js';
 import { prisma } from '../../src/config/database.js';
 import { apiFootball, ApiFootballRequestError } from '../../src/integrations/apiFootball.js';
+import {
+  apiFootballFixtureSchema,
+  apiFootballLeagueSchema,
+  apiFootballTeamSchema,
+} from '../../src/integrations/apiFootball.schemas.js';
 import { invalidateCache } from '../../src/middleware/cache.js';
 import { leagueRepository } from '../../src/repositories/league.repository.js';
 import { LIVE_KICKOFF_LOOKBACK_MS, livePollGate } from '../../src/services/livePollGate.js';
@@ -119,9 +124,24 @@ describe('sync quota', () => {
       const result = await syncLeaguesService.syncAll();
 
       expect(apiFootball.get).toHaveBeenCalledTimes(3);
-      expect(apiFootball.get).toHaveBeenNthCalledWith(1, '/leagues', { id: 39 });
-      expect(apiFootball.get).toHaveBeenNthCalledWith(2, '/leagues', { id: 140 });
-      expect(apiFootball.get).toHaveBeenNthCalledWith(3, '/leagues', { id: 2 });
+      expect(apiFootball.get).toHaveBeenNthCalledWith(
+        1,
+        '/leagues',
+        { id: 39 },
+        { schema: apiFootballLeagueSchema },
+      );
+      expect(apiFootball.get).toHaveBeenNthCalledWith(
+        2,
+        '/leagues',
+        { id: 140 },
+        { schema: apiFootballLeagueSchema },
+      );
+      expect(apiFootball.get).toHaveBeenNthCalledWith(
+        3,
+        '/leagues',
+        { id: 2 },
+        { schema: apiFootballLeagueSchema },
+      );
       expect(leagueRepository.upsertByExternalId).toHaveBeenCalledTimes(3);
       expect(result).toEqual({ synced: 3, errors: 0 });
     });
@@ -172,7 +192,11 @@ describe('sync quota', () => {
         select: { externalId: true },
       });
       expect(apiFootball.get).toHaveBeenCalledTimes(1);
-      expect(apiFootball.get).toHaveBeenCalledWith('/teams', { league: 39, season: 2024 });
+      expect(apiFootball.get).toHaveBeenCalledWith(
+        '/teams',
+        { league: 39, season: 2024 },
+        { schema: apiFootballTeamSchema },
+      );
       expect(result.errors).toBe(1);
     });
 
@@ -193,8 +217,16 @@ describe('sync quota', () => {
       await syncTeamsService.syncAll();
       await syncMatchesService.syncAll();
 
-      expect(apiFootball.get).toHaveBeenCalledWith('/teams', { league: 39, season: 2023 });
-      expect(apiFootball.get).toHaveBeenCalledWith('/fixtures', { league: 39, season: 2023 });
+      expect(apiFootball.get).toHaveBeenCalledWith(
+        '/teams',
+        { league: 39, season: 2023 },
+        { schema: apiFootballTeamSchema },
+      );
+      expect(apiFootball.get).toHaveBeenCalledWith(
+        '/fixtures',
+        { league: 39, season: 2023 },
+        { schema: apiFootballFixtureSchema },
+      );
     });
 
     it('does not query Postgres or API-Football for teams when no leagues are configured', async () => {
@@ -328,7 +360,11 @@ describe('sync quota', () => {
       expect(first.skipped).toBe(false);
       expect(second.skipped).toBe(true);
       expect(apiFootball.get).toHaveBeenCalledTimes(1);
-      expect(apiFootball.get).toHaveBeenCalledWith('/fixtures', { live: '39-140-2' });
+      expect(apiFootball.get).toHaveBeenCalledWith(
+        '/fixtures',
+        { live: '39-140-2' },
+        { schema: apiFootballFixtureSchema, retries: 0 },
+      );
       expect(prisma.match.findUnique).not.toHaveBeenCalled();
     });
 

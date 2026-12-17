@@ -46,6 +46,12 @@ const envSchema = z.object({
   API_FOOTBALL_BASE_URL: z.url().default('https://v3.football.api-sports.io'),
 
   /**
+   * Per-attempt timeout for API-Football requests, including the body read.
+   * A hung connection then fails the attempt instead of stalling a sync job.
+   */
+  API_FOOTBALL_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(60_000).default(10_000),
+
+  /**
    * API-Football league IDs to sync. Comma-separated. Empty syncs nothing.
    * Default is Premier League (39), La Liga (140), and the Champions League (2).
    */

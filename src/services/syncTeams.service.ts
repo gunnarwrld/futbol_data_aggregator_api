@@ -1,4 +1,5 @@
 import { apiFootball, isApiFootballAuthOrQuotaError } from '../integrations/apiFootball.js';
+import { apiFootballTeamSchema } from '../integrations/apiFootball.schemas.js';
 import { teamRepository } from '../repositories/team.repository.js';
 import { invalidateCache } from '../middleware/cache.js';
 import { config } from '../config/index.js';
@@ -49,10 +50,11 @@ export const syncTeamsService = {
       if (!league.externalId) continue;
 
       try {
-        const response = await apiFootball.get<ApiFootballTeam>('/teams', {
-          league: league.externalId,
-          season: seasonYear,
-        });
+        const response = await apiFootball.get<ApiFootballTeam>(
+          '/teams',
+          { league: league.externalId, season: seasonYear },
+          { schema: apiFootballTeamSchema },
+        );
 
         for (const item of response.response) {
           try {

@@ -1,4 +1,8 @@
 import { apiFootball, isApiFootballAuthOrQuotaError } from '../integrations/apiFootball.js';
+import {
+  apiFootballFixtureEventSchema,
+  apiFootballFixtureSchema,
+} from '../integrations/apiFootball.schemas.js';
 import { invalidateCache } from '../middleware/cache.js';
 import { config } from '../config/index.js';
 import { logger } from '../config/logger.js';
@@ -150,9 +154,13 @@ export const syncLiveMatchesService = {
     let response: ApiFootballResponse<ApiFootballFixture>;
 
     try {
-      response = await apiFootball.get<ApiFootballFixture>('/fixtures', {
-        live: leagueIds.join('-'),
-      });
+      // No client retries on the live path: the 60 s scheduler is the retry,
+      // a late score is stale anyway, and one tick stays well under 60 s.
+      response = await apiFootball.get<ApiFootballFixture>(
+        '/fixtures',
+        { live: leagueIds.join('-') },
+        { schema: apiFootballFixtureSchema, retries: 0 },
+      );
     } catch (err) {
       if (isApiFootballAuthOrQuotaError(err)) {
         livePollGate.backoff(LIVE_UPSTREAM_BACKOFF_MS);
@@ -236,9 +244,11 @@ export const syncLiveMatchesService = {
 
         // Fetch and sync match events (goals, cards, substitutions)
         try {
+          // retries: 0 for the same reason as the live fixtures request above.
           const eventsResponse = await apiFootball.get<ApiFootballFixtureEvent>(
             '/fixtures/events',
             { fixture: item.fixture.id },
+            { schema: apiFootballFixtureEventSchema, retries: 0 },
           );
 
           for (const event of eventsResponse.response) {

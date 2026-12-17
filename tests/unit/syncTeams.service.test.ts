@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { prisma } from '../../src/config/database.js';
 import { apiFootball } from '../../src/integrations/apiFootball.js';
+import { apiFootballTeamSchema } from '../../src/integrations/apiFootball.schemas.js';
 import { invalidateCache } from '../../src/middleware/cache.js';
 import { teamRepository } from '../../src/repositories/team.repository.js';
 import { syncTeamsService } from '../../src/services/syncTeams.service.js';
@@ -61,7 +62,11 @@ describe('syncTeamsService', () => {
     const result = await syncTeamsService.syncAll();
 
     expect(result).toEqual({ synced: 2, errors: 0 });
-    expect(apiFootball.get).toHaveBeenCalledWith('/teams', { league: 94, season: 2024 });
+    expect(apiFootball.get).toHaveBeenCalledWith(
+      '/teams',
+      { league: 94, season: 2024 },
+      { schema: apiFootballTeamSchema },
+    );
     expect(teamRepository.upsertByExternalId).toHaveBeenCalledWith(212, {
       externalId: 212,
       name: 'FC Porto',
@@ -91,10 +96,14 @@ describe('syncTeamsService', () => {
 
     const result = await syncTeamsService.syncAll();
 
-    expect(apiFootball.get).toHaveBeenCalledWith('/teams', {
-      league: 1,
-      season: 2024,
-    });
+    expect(apiFootball.get).toHaveBeenCalledWith(
+      '/teams',
+      {
+        league: 1,
+        season: 2024,
+      },
+      { schema: apiFootballTeamSchema },
+    );
     expect(result).toEqual({ synced: 0, errors: 2 });
     expect(invalidateCache).toHaveBeenCalledWith('teams:*');
   });

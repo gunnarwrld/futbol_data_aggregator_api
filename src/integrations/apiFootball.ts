@@ -1,6 +1,8 @@
+import { type z } from 'zod';
 import { config } from '../config/index.js';
 import { logger } from '../config/logger.js';
 import { type ApiFootballResponse } from '../types/index.js';
+import { apiFootballEnvelopeSchema } from './apiFootball.schemas.js';
 
 /**
  * HTTP failure from API-Football. `status` is the upstream status code.
@@ -14,6 +16,21 @@ export class ApiFootballRequestError extends Error {
     this.name = 'ApiFootballRequestError';
     this.status = status;
     this.statusText = statusText;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+/**
+ * An attempt that did not finish within `API_FOOTBALL_TIMEOUT_MS`, either
+ * while waiting for the response or while reading its body.
+ */
+export class ApiFootballTimeoutError extends Error {
+  readonly timeoutMs: number;
+
+  constructor(timeoutMs: number, options?: ErrorOptions) {
+    super(`API-Football request timed out after ${timeoutMs} ms`, options);
+    this.name = 'ApiFootballTimeoutError';
+    this.timeoutMs = timeoutMs;
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }
@@ -35,6 +52,61 @@ function hasApiErrors(errors: unknown): boolean {
   if (typeof errors !== 'object' || errors === null) return false;
   return Object.keys(errors).length > 0;
 }
+
+/**
+ * Throw if a parsed body lists API errors. Runs before envelope validation so
+ * an error payload is reported as such, not as a malformed envelope.
+ */
+function throwOnApiErrors(endpoint: string, body: unknown): void {
+  if (typeof body !== 'object' || body === null || !('errors' in body)) return;
+  if (!hasApiErrors(body.errors)) return;
+
+  logger.error({ endpoint, errors: body.errors }, 'API-Football returned errors');
+  throw new Error(`API-Football errors: ${JSON.stringify(body.errors)}`);
+}
+
+/**
+ * Upstream statuses worth another attempt. 4xx never is: the same request
+ * would fail again (400/401/403/404) or spend more quota (429).
+ */
+const RETRYABLE_STATUSES = new Set([500, 502, 503, 504]);
+
+/**
+ * Default extra attempts after a retryable failure. The free plan allows
+ * 100 requests a day and every attempt counts, so keep this small.
+ */
+const DEFAULT_RETRIES = 2;
+const FIRST_RETRY_DELAY_MS = 1_000;
+const LATER_RETRY_DELAY_MS = 3_000;
+/** Spread each backoff by ±25% so parallel jobs do not retry in lockstep. */
+const RETRY_JITTER = 0.25;
+/** Longest `Retry-After` wait honoured, so one request cannot hold a job for minutes. */
+const MAX_RETRY_AFTER_MS = 10_000;
+
+export interface ApiFootballGetOptions<T> {
+  /**
+   * Schema for one item of `response`. Items that fail it are dropped and
+   * logged once each; valid items are returned. Without a schema items are
+   * returned unchecked.
+   */
+  schema?: z.ZodType<T>;
+  /**
+   * Extra attempts after an HTTP 500/502/503/504 or a timeout. Defaults to 2.
+   * Every attempt is a real upstream request against the daily quota.
+   */
+  retries?: number;
+}
+
+type AttemptResult =
+  | { ok: true; body: unknown }
+  | {
+      ok: false;
+      error: ApiFootballRequestError | ApiFootballTimeoutError;
+      retryable: boolean;
+      retryAfterMs?: number;
+      /** Log fields that describe the failure. */
+      details: Record<string, unknown>;
+    };
 
 /**
  * API-Football HTTP client.
@@ -62,65 +134,62 @@ export const apiFootball = {
   /**
    * Make a GET request to API-Football.
    *
+   * Each attempt times out after `API_FOOTBALL_TIMEOUT_MS`. HTTP 500/502/503/504
+   * and timeouts are retried (see `options.retries`) with a 1 s then 3 s
+   * backoff, or the upstream `Retry-After` capped at 10 s. Other failures
+   * throw at once.
+   *
    * @param endpoint - API endpoint path (e.g., '/leagues', '/fixtures')
    * @param params - Query parameters
-   * @returns Parsed API-Football response
+   * @param options - Item schema and retry count
+   * @returns Parsed API-Football response with only the valid items
    *
    * @example
    * ```ts
-   * const response = await apiFootball.get<LeagueResponse>('/leagues', { country: 'England' });
+   * const response = await apiFootball.get('/leagues', { country: 'England' }, {
+   *   schema: apiFootballLeagueSchema,
+   * });
    * ```
    */
-  async get<T>(
+  async get<T = unknown>(
     endpoint: string,
     params?: Record<string, string | number>,
+    options: ApiFootballGetOptions<T> = {},
   ): Promise<ApiFootballResponse<T>> {
-    const url = new URL(`${config.API_FOOTBALL_BASE_URL}${endpoint}`);
+    const body = await request(endpoint, params, options.retries ?? DEFAULT_RETRIES);
 
-    if (params) {
-      Object.entries(params).forEach(([key, value]) => {
-        url.searchParams.append(key, String(value));
-      });
-    }
+    throwOnApiErrors(endpoint, body);
 
-    logger.debug({ endpoint, params }, 'API-Football request');
-
-    const response = await fetch(url.toString(), {
-      method: 'GET',
-      headers: apiFootball.headers,
-    });
-
-    if (!response.ok) {
+    const envelope = apiFootballEnvelopeSchema.safeParse(body);
+    if (!envelope.success) {
       logger.error(
-        {
-          endpoint,
-          status: response.status,
-          statusText: response.statusText,
-          upstreamBody: await readErrorBody(response),
-        },
-        'API-Football request failed',
+        { endpoint, issues: summarizeIssues(envelope.error) },
+        'API-Football returned an invalid response envelope',
       );
-
-      throw new ApiFootballRequestError(response.status, response.statusText);
+      throw new Error('API-Football returned an invalid response envelope');
     }
 
-    const data = (await response.json()) as ApiFootballResponse<T>;
+    const items = options.schema
+      ? validItems(endpoint, envelope.data.response, options.schema)
+      : (envelope.data.response as T[]);
 
-    if (hasApiErrors(data.errors)) {
-      logger.error({ endpoint, errors: data.errors }, 'API-Football returned errors');
-      throw new Error(`API-Football errors: ${JSON.stringify(data.errors)}`);
-    }
+    logger.debug(
+      { endpoint, results: envelope.data.results, valid: items.length },
+      'API-Football response received',
+    );
 
-    logger.debug({ endpoint, results: data.results }, 'API-Football response received');
-
-    return data;
+    return { ...envelope.data, response: items };
   },
 
   /**
    * Check the current API usage / rate limit status.
    */
   async getStatus(): Promise<unknown> {
-    return apiFootball.get('/status');
+    // /status returns an object in `response`, not a list, so it skips the
+    // envelope and item checks.
+    const body = await request('/status', undefined, DEFAULT_RETRIES);
+    throwOnApiErrors('/status', body);
+    return body;
   },
 };
 
@@ -137,4 +206,153 @@ async function readErrorBody(response: Response): Promise<string | undefined> {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Send the request, retrying 5xx and timeouts, and return the parsed JSON body.
+ */
+async function request(
+  endpoint: string,
+  params: Record<string, string | number> | undefined,
+  retries: number,
+): Promise<unknown> {
+  const url = new URL(`${config.API_FOOTBALL_BASE_URL}${endpoint}`);
+
+  if (params) {
+    Object.entries(params).forEach(([key, value]) => {
+      url.searchParams.append(key, String(value));
+    });
+  }
+
+  const maxAttempts = Math.max(0, Math.trunc(retries)) + 1;
+
+  for (let attempt = 1; ; attempt++) {
+    logger.debug({ endpoint, params, attempt }, 'API-Football request');
+
+    const result = await attemptRequest(endpoint, url.toString());
+    if (result.ok) return result.body;
+
+    if (!result.retryable || attempt >= maxAttempts) {
+      logger.error({ endpoint, attempt, ...result.details }, 'API-Football request failed');
+      throw result.error;
+    }
+
+    const delayMs = result.retryAfterMs ?? backoffDelayMs(attempt);
+    logger.warn(
+      { endpoint, attempt, maxAttempts, delayMs, ...result.details },
+      'Retrying API-Football request',
+    );
+    await sleep(delayMs);
+  }
+}
+
+/**
+ * One upstream request. The timeout covers both the response and the body read.
+ */
+async function attemptRequest(endpoint: string, url: string): Promise<AttemptResult> {
+  const timeoutMs = config.API_FOOTBALL_TIMEOUT_MS;
+  const signal = AbortSignal.timeout(timeoutMs);
+
+  let response: Response;
+  try {
+    response = await fetch(url, { method: 'GET', headers: apiFootball.headers, signal });
+  } catch (err) {
+    // Network errors other than the timeout are not retried.
+    if (!signal.aborted) throw err;
+    return timedOut(timeoutMs, err);
+  }
+
+  if (!response.ok) {
+    const retryable = RETRYABLE_STATUSES.has(response.status);
+    return {
+      ok: false,
+      error: new ApiFootballRequestError(response.status, response.statusText),
+      retryable,
+      retryAfterMs: retryable ? parseRetryAfterMs(response.headers.get('retry-after')) : undefined,
+      details: {
+        status: response.status,
+        statusText: response.statusText,
+        upstreamBody: await readErrorBody(response),
+      },
+    };
+  }
+
+  try {
+    return { ok: true, body: await response.json() };
+  } catch (err) {
+    if (signal.aborted) return timedOut(timeoutMs, err);
+
+    logger.error({ endpoint, err }, 'API-Football returned a non-JSON body');
+    throw new Error('API-Football returned a non-JSON body', { cause: err });
+  }
+}
+
+function timedOut(timeoutMs: number, cause: unknown): AttemptResult {
+  return {
+    ok: false,
+    error: new ApiFootballTimeoutError(timeoutMs, { cause }),
+    retryable: true,
+    details: { timeoutMs },
+  };
+}
+
+/**
+ * About 1 s before the first retry and 3 s before later ones, with jitter.
+ */
+function backoffDelayMs(attempt: number): number {
+  const base = attempt === 1 ? FIRST_RETRY_DELAY_MS : LATER_RETRY_DELAY_MS;
+  return Math.round(base * (1 - RETRY_JITTER + Math.random() * 2 * RETRY_JITTER));
+}
+
+/**
+ * `Retry-After` as delay-seconds or an HTTP date, capped at
+ * `MAX_RETRY_AFTER_MS`. Returns undefined when absent or unparseable.
+ */
+function parseRetryAfterMs(header: string | null): number | undefined {
+  if (header === null) return undefined;
+
+  const value = header.trim();
+  const delayMs = /^\d+$/.test(value) ? Number(value) * 1_000 : Date.parse(value) - Date.now();
+  if (Number.isNaN(delayMs)) return undefined;
+
+  return Math.min(Math.max(delayMs, 0), MAX_RETRY_AFTER_MS);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Keep the items that match `schema`. Each dropped item is logged once with
+ * its index and the failed paths, never the item itself.
+ */
+function validItems<T>(endpoint: string, items: unknown[], schema: z.ZodType<T>): T[] {
+  const valid: T[] = [];
+
+  items.forEach((item, index) => {
+    const result = schema.safeParse(item);
+    if (result.success) {
+      valid.push(result.data);
+      return;
+    }
+
+    logger.warn(
+      { endpoint, index, issues: summarizeIssues(result.error) },
+      'Dropping invalid API-Football item',
+    );
+  });
+
+  return valid;
+}
+
+/**
+ * Zod issues reduced to path, code and message. Zod 4 does not copy the input
+ * into issues, so nothing from the payload is logged.
+ */
+function summarizeIssues(error: z.ZodError): { path: string; code: string; message: string }[] {
+  return error.issues.map((issue) => ({
+    path: issue.path.map(String).join('.'),
+    code: issue.code,
+    message: issue.message,
+  }));
 }
