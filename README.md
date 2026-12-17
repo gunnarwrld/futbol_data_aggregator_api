@@ -141,7 +141,7 @@ value is missing or invalid.
 | `PORT` | no | `3000` | HTTP port |
 | `TRUST_PROXY_HOPS` | no | `0` | Reverse proxies (0–5) whose `X-Forwarded-For` hop Express trusts for `req.ip`, the anonymous rate-limit key. See [Behind a proxy](#behind-a-proxy) |
 | `CORS_ORIGINS` | no | empty | Comma-separated browser origins allowed by CORS. Empty allows any origin. Credentials are never allowed. Also restricts the [realtime](#realtime) handshake |
-| `SOCKET_MAX_CONNECTIONS` | no | `1000` | Most Socket.io connections one instance accepts. A full server refuses the handshake with HTTP 403 and message `SERVER_FULL` |
+| `SOCKET_MAX_CONNECTIONS` | no | `1000` | Most Socket.io connections one instance accepts. A full server refuses new connections with `SERVER_FULL`; see [Realtime](#realtime) for the response per transport |
 | `NODE_ENV` | no | `development` | `development`, `production` or `test` |
 | `LOG_LEVEL` | no | `info` | Pino level |
 | `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX_REQUESTS` | no | `900000`, `100` | Only the unmounted `rateLimiter`; they do not change live limits |
@@ -237,6 +237,9 @@ Subscribing does not check that the match exists. Limits:
   default first transport), or HTTP 400 with body `SERVER_FULL` for a WebSocket-only client.
   socket.io-client reports a `connect_error` (`xhr poll error` with `description` 403, or
   `websocket error`) and, with reconnection on, retries with backoff.
+  Handshakes that arrive together can all pass that check; the server then closes the extra
+  connections right after they open, so a client may see a connection open and close at once
+  instead of an error response.
 - **Packet size:** 10 KB. A bigger packet closes the connection.
 - **Heartbeat:** ping every 25 s; a client that does not answer within 20 s is dropped.
 - **Origin:** with `CORS_ORIGINS` set, a handshake whose `Origin` header is not listed is refused
