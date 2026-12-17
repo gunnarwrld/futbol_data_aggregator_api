@@ -238,8 +238,9 @@ Subscribing does not check that the match exists. Limits:
   socket.io-client reports a `connect_error` (`xhr poll error` with `description` 403, or
   `websocket error`) and, with reconnection on, retries with backoff.
   Handshakes that arrive together can all pass that check; the server then closes the extra
-  connections right after they open, so a client may see a connection open and close at once
-  instead of an error response.
+  connections right after their transport opens, and the Socket.IO connect never happens. A
+  polling client gets the Engine.IO open response and then HTTP 400 (`Session ID unknown`) on its
+  next request; a WebSocket client sees the transport close.
 - **Packet size:** 10 KB. A bigger packet closes the connection.
 - **Heartbeat:** ping every 25 s; a client that does not answer within 20 s is dropped.
 - **Origin:** with `CORS_ORIGINS` set, a handshake whose `Origin` header is not listed is refused

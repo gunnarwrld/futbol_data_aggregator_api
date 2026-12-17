@@ -390,9 +390,24 @@ describe('connection cap (SOCKET_MAX_CONNECTIONS)', () => {
     const engineSockets: { readyState: string }[] = [];
     server.engine.on('connection', (raw: { readyState: string }) => engineSockets.push(raw));
 
-    // Several handshakes in one TCP chunk: Node parses them all, and every
-    // allowRequest runs before any handshake is counted.
+    // Engine.IO runs allowRequest, then awaits generateId, then counts the
+    // client. Hold every generateId until all handshakes are waiting in it, so
+    // all of them pass allowRequest before any is counted, however the bytes
+    // below arrive.
     const handshakes = 3;
+    let releaseIds = (): void => undefined;
+    const allPending = new Promise<void>((resolve) => {
+      releaseIds = resolve;
+    });
+    let pendingIds = 0;
+    server.engine.generateId = async () => {
+      pendingIds += 1;
+      if (pendingIds === handshakes) releaseIds();
+      await allPending;
+      return randomUUID();
+    };
+
+    // Pipelined in one write, as an attacker would send them.
     const port = Number(new URL(baseUrl).port);
     const request =
       `GET ${PATH}/?EIO=4&transport=polling HTTP/1.1\r\n` +
