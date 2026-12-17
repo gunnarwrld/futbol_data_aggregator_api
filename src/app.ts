@@ -3,6 +3,8 @@ import cors from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
 import pinoHttp from 'pino-http';
+import { config } from './config/index.js';
+import { toCorsOrigin } from './config/corsOrigins.js';
 import { logger } from './config/logger.js';
 import { authenticateApiKey } from './middleware/authenticateApiKey.js';
 import { slidingWindowRateLimiter } from './middleware/slidingWindowRateLimiter.js';
@@ -16,9 +18,12 @@ import { AppError } from './utils/AppError.js';
  * Creates and configures the Express app with security, parsing,
  * compression, logging, API key auth, rate limiting, API routes, and error handling.
  *
+ * `trust proxy` is set to TRUST_PROXY_HOPS when it is above 0, so `req.ip`
+ * (the anonymous rate-limit key) is the client address the proxy saw.
+ *
  * Middleware execution order matters:
  * 1. Security headers (helmet)
- * 2. CORS
+ * 2. CORS (any origin, or the CORS_ORIGINS allowlist; no credentials)
  * 3. Compression
  * 4. Body parsing
  * 5. Request logging
@@ -31,14 +36,20 @@ import { AppError } from './utils/AppError.js';
  */
 const app = express();
 
+// A hop count, never `true`: with `true` Express trusts every
+// X-Forwarded-For entry, so any client could pick its own rate-limit key.
+if (config.TRUST_PROXY_HOPS > 0) {
+  app.set('trust proxy', config.TRUST_PROXY_HOPS);
+}
+
 /* ── 1. Security Headers ─────────────────────────────────── */
 app.use(helmet());
 
 /* ── 2. CORS ─────────────────────────────────────────────── */
+// No `credentials`: clients authenticate with the x-api-key header, not cookies.
 app.use(
   cors({
-    origin: true,
-    credentials: true,
+    origin: toCorsOrigin(config.CORS_ORIGINS),
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Api-Key'],
     maxAge: 86400, // 24 hours

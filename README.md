@@ -139,9 +139,27 @@ value is missing or invalid.
 | `SYNC_LEAGUE_IDS` | no | `39,140,2` | API-Football league ids to sync (Premier League, La Liga, Champions League). Empty syncs nothing |
 | `SYNC_SEASON` | no | `2024` | Season year for team and fixture sync. The free plan serves 2022–2024 only |
 | `PORT` | no | `3000` | HTTP port |
+| `TRUST_PROXY_HOPS` | no | `0` | Reverse proxies (0–5) whose `X-Forwarded-For` hop Express trusts for `req.ip`, the anonymous rate-limit key. See [Behind a proxy](#behind-a-proxy) |
+| `CORS_ORIGINS` | no | empty | Comma-separated browser origins allowed by CORS. Empty allows any origin. Credentials are never allowed |
 | `NODE_ENV` | no | `development` | `development`, `production` or `test` |
 | `LOG_LEVEL` | no | `info` | Pino level |
 | `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX_REQUESTS` | no | `900000`, `100` | Only the unmounted `rateLimiter`; they do not change live limits |
+
+### Behind a proxy
+
+Anonymous clients are rate limited by `req.ip`. With `TRUST_PROXY_HOPS=0` Express ignores
+`X-Forwarded-For` and uses the socket address. Behind a reverse proxy that address is the
+proxy's, so every anonymous client shares one 50 requests/hour bucket. Set `TRUST_PROXY_HOPS`
+to the number of proxies in front of the app so `req.ip` is the address the outermost proxy saw.
+
+> **Security:** never use `true` and never set more hops than there are proxies. Express would
+> then trust addresses the client wrote into `X-Forwarded-For`, so a client could spoof its IP
+> and dodge the rate limit.
+
+The Railway hop count is not verified yet (probably 1). Before setting `TRUST_PROXY_HOPS=1` there,
+deploy a temporary log of `req.ips` and the `X-Forwarded-For` header, or call `/api/v1/leagues`
+from two networks and compare `X-RateLimit-Remaining`. Repeat the two-network check after the
+change: each network should get its own count.
 
 ## API
 

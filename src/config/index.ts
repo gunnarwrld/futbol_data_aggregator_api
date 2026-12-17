@@ -2,6 +2,7 @@ import dotenv from 'dotenv';
 import { z } from 'zod';
 import { syncLeagueIdsSchema } from './syncLeagueIds.js';
 import { syncSeasonSchema } from './syncSeason.js';
+import { corsOriginsSchema } from './corsOrigins.js';
 
 dotenv.config();
 
@@ -13,6 +14,18 @@ const envSchema = z.object({
   /* ── Server ────────────────────────────────────────────── */
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().int().positive().default(3000),
+
+  /**
+   * Number of reverse proxies in front of the app whose X-Forwarded-For
+   * entry Express should trust when it derives `req.ip`. 0 ignores the header.
+   * Never use `true`: any client could then spoof its IP.
+   */
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
+
+  /**
+   * Browser origins allowed by CORS. Comma-separated. Empty allows any origin.
+   */
+  CORS_ORIGINS: corsOriginsSchema,
 
   /* ── Database (PostgreSQL via Prisma) ──────────────────── */
   DATABASE_URL: z.url(),
