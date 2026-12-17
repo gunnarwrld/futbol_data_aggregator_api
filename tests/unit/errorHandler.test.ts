@@ -233,7 +233,12 @@ describe('errorHandler database failures', () => {
 
   it('still maps duplicate and unknown Prisma codes to 409 and 500', () => {
     const duplicate = statusRes();
-    errorHandler(new PrismaClientKnownRequestError('P2002', { target: 'externalId' }), req, duplicate, next);
+    errorHandler(
+      new PrismaClientKnownRequestError('P2002', { target: 'externalId' }),
+      req,
+      duplicate,
+      next,
+    );
 
     const unknown = statusRes();
     errorHandler(new PrismaClientKnownRequestError('P9999'), req, unknown, next);
