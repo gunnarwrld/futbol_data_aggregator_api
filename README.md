@@ -183,13 +183,39 @@ All routes except `/health` live under `/api/v1`. List responses are
 | `GET` | `/health` | none | Liveness. Not rate limited |
 | `GET` | `/api/v1/leagues`, `/teams`, `/matches`, `/players` | optional key | Paginated (`page`, `limit` ≤ 100, `sortBy`, `sortOrder`) with per-resource filters. Cached 2–5 min |
 | `GET` | `/api/v1/{resource}/:id` | optional key | Detail; a match includes its league, teams and events |
-| `GET` | `/api/v1/matches/live` | optional key | `LIVE`, `IN_PLAY` or `PAUSED` matches with their latest events. Cached 30 s |
+| `GET` | `/api/v1/matches/live` | optional key | `LIVE` or `PAUSED` matches with their latest events. Cached 30 s |
 | `POST`, `PUT`, `DELETE` | `/api/v1/{resource}[/:id]` | any valid key | `401 API_KEY_REQUIRED` without a key |
 | `POST`, `GET` | `/api/v1/api-keys` | admin key | Create a consumer key (also 10 requests/min per IP) or list keys |
 | `PATCH` | `/api/v1/api-keys/:id/revoke` | admin key | Revoke a key |
 
 Send a key as `x-api-key: fda_<64 hex chars>`. An unknown, revoked or expired key is a `401`, not
 anonymous access; a non-admin key on key routes is `403 ADMIN_KEY_REQUIRED`.
+
+### Match status and scores
+
+`status` is one of the values below. Sync maps each API-Football status code onto one of them and
+stores the raw code in `statusShort` (`null` on rows synced before 0.2.0, until the next sync).
+
+| `status` | API-Football codes | Meaning |
+|---|---|---|
+| `SCHEDULED` | `TBD`, `NS` | Not started |
+| `LIVE` | `1H`, `2H`, `ET`, `P`, `LIVE` | In play, including extra time and the shoot-out |
+| `PAUSED` | `HT`, `BT`, `SUSP`, `INT` | Started, not in play right now: half-time, break before extra time, suspended, interrupted |
+| `FINISHED` | `FT`, `AET`, `PEN` | Played to the end |
+| `POSTPONED` | `PST` | Moved to a later date |
+| `CANCELLED` | `CANC` | Will not be played |
+| `ABANDONED` | `ABD` | Stopped and not completed; the score is the score when it stopped |
+| `AWARDED` | `AWD`, `WO` | Result decided off the pitch (technical loss or walkover), not played |
+
+An unknown code is logged at warn; the match keeps its stored status, or is created as `SCHEDULED`.
+The code table is third-party and not re-checked against API-Football's documentation.
+
+`homeScore` and `awayScore` are `null` until the match has a score, so a match that has not started
+is not reported as 0–0. `penaltyHome` and `penaltyAway` hold the shoot-out score and are `null`
+unless the match went to penalties (`statusShort` `P` or `PEN`).
+
+`GET /api/v1/matches?status=` accepts exactly these values (upper case). Anything else is
+`400 BAD_REQUEST` with `details.status`; an empty `status=` means no filter.
 
 ### Realtime
 
@@ -201,6 +227,7 @@ import { io } from "socket.io-client";
 const socket = io("https://futboldataaggregatorapi-production.up.railway.app", { path: "/api/v1/realtime" });
 
 // Attach listeners before subscribing so no update is missed.
+// Scores can be null before kickoff; status is a value from the table above.
 socket.on("match:update", ({ matchId, homeScore, awayScore, status }) => { /* ... */ });
 socket.on("match:event", (event) => { /* GOAL, YELLOW_CARD, RED_CARD, SUBSTITUTION, VAR */ });
 
@@ -257,10 +284,12 @@ Subscribing does not check that the match exists. Limits:
 | `sync-leagues` | cron `0 3 * * *` | one `GET /leagues?id=` per watched league |
 | `sync-teams` | cron `0 4 * * *` | one `GET /teams?season=` per watched league already in Postgres |
 | `sync-matches` | every 6 hours | one `GET /fixtures?season=` per watched league already in Postgres |
-| `sync-live-matches` | every 60 seconds | usually none: only `GET /fixtures?live=39-140-2` while a watched match is between 15 minutes before kickoff and 3 hours after |
+| `sync-live-matches` | every 60 seconds | usually none: only `GET /fixtures?live=39-140-2` while a watched `SCHEDULED`, `LIVE` or `PAUSED` match is between 15 minutes before kickoff and 3 hours after |
 
-With the default three leagues, a quiet day is 18 API-Football requests. Two separate retry limits
-apply:
+A postponed, cancelled, abandoned or awarded match never starts a live poll. Live sync sets a `LIVE`
+match older than that window to `FINISHED` locally; a `PAUSED` one (for example suspended) is left for
+the fixture sync. With the default three leagues, a quiet day is 18 API-Football requests. Two separate
+retry limits apply:
 
 - **Per request (API-Football client).** Each attempt times out after `API_FOOTBALL_TIMEOUT_MS`
   (10 s). HTTP 500, 502, 503, 504 and timeouts are retried at most twice, after about 1 s and then
@@ -320,6 +349,24 @@ each message.
 ├── Dockerfile  docker-compose.yml
 └── .github/workflows/ci.yml
 ```
+
+## Changes
+
+### 0.2.0
+
+Breaking for API clients (issue #23):
+
+- `status` is a fixed set of values instead of free text. New values: `PAUSED`, `POSTPONED`,
+  `CANCELLED`, `ABANDONED`, `AWARDED`. Postponed matches were reported as `SCHEDULED`; cancelled,
+  abandoned and awarded ones as `FINISHED`; half-time and suspended ones as `LIVE`.
+- `homeScore` and `awayScore` can be `null` (also in `match:update`). Unplayed matches used to read 0–0.
+- New fields `statusShort`, `penaltyHome`, `penaltyAway`.
+- `/api/v1/matches/live` returns `LIVE` and `PAUSED`; `IN_PLAY` no longer exists.
+- An unknown `?status=` value on `/api/v1/matches` is a `400` instead of an empty list.
+
+The migration converts existing rows in place: `SCHEDULED`, `LIVE` and `FINISHED` keep their value,
+any other stored string becomes `SCHEDULED`, and `SCHEDULED` rows lose their 0–0. The next fixture
+sync fills in the real statuses.
 
 ## License
 
