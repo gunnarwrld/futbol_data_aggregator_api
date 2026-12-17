@@ -259,18 +259,24 @@ Subscribing does not check that the match exists. Limits:
 | `sync-matches` | every 6 hours | one `GET /fixtures?season=` per watched league already in Postgres |
 | `sync-live-matches` | every 60 seconds | usually none: only `GET /fixtures?live=39-140-2` while a watched match is between 15 minutes before kickoff and 3 hours after |
 
-With the default three leagues, a quiet day is 18 API-Football requests. Jobs retry three times with
-exponential backoff (5 s, 10 s, 20 s), except live sync, which waits for the next tick.
+With the default three leagues, a quiet day is 18 API-Football requests. Two separate retry limits
+apply:
 
-Each API-Football attempt times out after `API_FOOTBALL_TIMEOUT_MS` (10 s). HTTP 500, 502, 503, 504
-and timeouts are retried up to twice inside one request, after about 1 s and then 3 s with jitter, or
-after `Retry-After` capped at 10 s. A 4xx is never retried. Every retry is a real request against the
-daily quota, and it comes on top of the job retries above. Live sync makes no in-request retries.
+- **Per request (API-Football client).** Each attempt times out after `API_FOOTBALL_TIMEOUT_MS`
+  (10 s). HTTP 500, 502, 503, 504 and timeouts are retried at most twice, after about 1 s and then
+  3 s with jitter, or after `Retry-After` capped at 10 s. A 4xx is never retried. Each retry is a real
+  request against the daily quota. Live sync makes no client retries.
+- **Per job (BullMQ).** League, team and fixture jobs get 3 attempts in total (backoff 5 s, then
+  10 s); live sync gets 1 and waits for the next tick. BullMQ only retries an error that escapes the
+  job. The batch syncs catch every API-Football error per league, and a 403 or 429 stops the loop
+  without throwing, so an upstream failure does not rerun the job. Errors outside that loop do, such
+  as the Postgres league lookup in team and fixture sync.
 
 Each item in an upstream `response` is checked against the Zod schemas in
 `src/integrations/apiFootball.schemas.ts`. An item that does not match is dropped and logged at warn
 with the failed paths; the valid items are still synced. A malformed response envelope fails the
-request.
+request. Live sync counts dropped fixtures as errors and keeps polling every tick instead of backing
+off, because a dropped fixture may be a watched match.
 
 ## Tests and CI
 
