@@ -2,6 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { prisma } from '../../src/config/database.js';
 import { getSocketIO } from '../../src/config/socket.js';
 import { apiFootball } from '../../src/integrations/apiFootball.js';
+import {
+  apiFootballFixtureEventSchema,
+  apiFootballFixtureSchema,
+} from '../../src/integrations/apiFootball.schemas.js';
 import { invalidateCache } from '../../src/middleware/cache.js';
 import { livePollGate } from '../../src/services/livePollGate.js';
 import { syncLiveMatchesService } from '../../src/services/syncLiveMatches.service.js';
@@ -173,6 +177,16 @@ describe('syncLiveMatchesService', () => {
     const result = await syncLiveMatchesService.syncLive();
 
     expect(result).toEqual({ updated: 1, events: 6, errors: 0, skipped: false });
+    expect(apiFootball.get).toHaveBeenCalledWith(
+      '/fixtures',
+      { live: '39-140-2' },
+      { schema: apiFootballFixtureSchema, retries: 0 },
+    );
+    expect(apiFootball.get).toHaveBeenCalledWith(
+      '/fixtures/events',
+      { fixture: 77 },
+      { schema: apiFootballFixtureEventSchema, retries: 0 },
+    );
     expect(prisma.match.update).toHaveBeenCalledWith({
       where: { id: 'match-1' },
       data: { status: 'LIVE', homeScore: 1, awayScore: 0 },
@@ -301,6 +315,54 @@ describe('syncLiveMatchesService', () => {
       updated: 0,
       events: 0,
       errors: 1,
+      skipped: false,
+    });
+  });
+
+  it('keeps polling when validation dropped the only live fixture', async () => {
+    vi.mocked(prisma.match.findUnique).mockResolvedValue({
+      id: 'match-1',
+      homeScore: 0,
+      awayScore: 0,
+      status: 'LIVE',
+    } as never);
+    vi.mocked(apiFootball.get).mockResolvedValueOnce({
+      response: [],
+      dropped: 1,
+    } as unknown as Awaited<ReturnType<typeof apiFootball.get>>);
+
+    const first = await syncLiveMatchesService.syncLive();
+
+    expect(first).toEqual({ updated: 0, events: 0, errors: 1, skipped: false });
+    expect(livePollGate.shouldSkip()).toBe(false);
+    expect(prisma.match.findUnique).not.toHaveBeenCalled();
+
+    vi.mocked(apiFootball.get).mockImplementation(async (endpoint: string) => {
+      if (endpoint === '/fixtures') {
+        return { response: [liveFixture(77, 1, 0)] } as Awaited<ReturnType<typeof apiFootball.get>>;
+      }
+      return { response: [] } as unknown as Awaited<ReturnType<typeof apiFootball.get>>;
+    });
+
+    const second = await syncLiveMatchesService.syncLive();
+
+    expect(second).toEqual({ updated: 1, events: 0, errors: 0, skipped: false });
+    expect(prisma.match.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { externalId: 77 } }),
+    );
+  });
+
+  it('counts dropped fixtures as errors next to the valid ones', async () => {
+    vi.mocked(prisma.match.findUnique).mockResolvedValue(null);
+    vi.mocked(apiFootball.get).mockResolvedValue({
+      response: [liveFixture(50, 1, 0)],
+      dropped: 2,
+    } as unknown as Awaited<ReturnType<typeof apiFootball.get>>);
+
+    await expect(syncLiveMatchesService.syncLive()).resolves.toEqual({
+      updated: 0,
+      events: 0,
+      errors: 2,
       skipped: false,
     });
   });

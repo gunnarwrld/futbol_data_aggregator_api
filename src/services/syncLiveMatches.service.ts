@@ -172,8 +172,17 @@ export const syncLiveMatchesService = {
 
     const watchedIds = new Set(leagueIds);
     const liveFixtures = response.response.filter((item) => watchedIds.has(item.league.id));
+    // Fixtures that failed validation may belong to a watched match, so they
+    // count as errors and never prove that nothing is live.
+    const dropped = response.dropped ?? 0;
 
     if (liveFixtures.length === 0) {
+      if (dropped > 0) {
+        // Keep polling every tick so a recovered upstream is picked up at once.
+        logger.warn({ dropped }, 'Live fixtures dropped by validation — not backing off');
+        return { updated: 0, events: 0, errors: dropped, skipped: false };
+      }
+
       livePollGate.backoff(LIVE_IDLE_BACKOFF_MS);
       logger.debug('No live fixtures found for watched leagues');
       return { updated: 0, events: 0, errors: 0, skipped: false };
@@ -183,7 +192,7 @@ export const syncLiveMatchesService = {
 
     let updated = 0;
     let events = 0;
-    let errors = 0;
+    let errors = dropped;
 
     for (const item of liveFixtures) {
       try {
