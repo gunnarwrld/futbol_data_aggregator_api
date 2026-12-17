@@ -215,7 +215,10 @@ is not reported as 0–0. `penaltyHome` and `penaltyAway` hold the shoot-out sco
 unless the match went to penalties (`statusShort` `P` or `PEN`).
 
 `GET /api/v1/matches?status=` accepts exactly these values (upper case). Anything else is
-`400 BAD_REQUEST` with `details.status`; an empty `status=` means no filter.
+`400 BAD_REQUEST` with `details.status`; an empty `status=` means no filter. `POST` and `PUT`
+`/api/v1/matches` check the same way: `status` must be one of these values (required on `POST`,
+optional on `PUT`), and `homeScore`, `awayScore`, `penaltyHome` and `penaltyAway` must be
+non-negative integers or `null`. A bad value is a `400` with the field in `details`.
 
 ### Realtime
 
@@ -363,6 +366,8 @@ Breaking for API clients (issue #23):
 - New fields `statusShort`, `penaltyHome`, `penaltyAway`.
 - `/api/v1/matches/live` returns `LIVE` and `PAUSED`; `IN_PLAY` no longer exists.
 - An unknown `?status=` value on `/api/v1/matches` is a `400` instead of an empty list.
+- `POST`/`PUT` on `/api/v1/matches` answer a missing (`POST`) or unknown `status`, or an invalid
+  score, with `400` instead of `500`.
 
 The migration converts existing rows in place: `SCHEDULED`, `LIVE` and `FINISHED` keep their value,
 any other stored string becomes `SCHEDULED`, and `SCHEDULED` rows lose their 0–0. The next fixture
