@@ -141,7 +141,7 @@ value is missing or invalid.
 | `PORT` | no | `3000` | HTTP port |
 | `TRUST_PROXY_HOPS` | no | `0` | Reverse proxies (0–5) whose `X-Forwarded-For` hop Express trusts for `req.ip`, the anonymous rate-limit key. See [Behind a proxy](#behind-a-proxy) |
 | `CORS_ORIGINS` | no | empty | Comma-separated browser origins allowed by CORS. Empty allows any origin. Credentials are never allowed. Also restricts the [realtime](#realtime) handshake |
-| `SOCKET_MAX_CONNECTIONS` | no | `1000` | Most Socket.io connections one instance accepts. Extra connections get a `SERVER_FULL` connect error |
+| `SOCKET_MAX_CONNECTIONS` | no | `1000` | Most Socket.io connections one instance accepts. A full server refuses the handshake with HTTP 403 and message `SERVER_FULL` |
 | `NODE_ENV` | no | `development` | `development`, `production` or `test` |
 | `LOG_LEVEL` | no | `info` | Pino level |
 | `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX_REQUESTS` | no | `900000`, `100` | Only the unmounted `rateLimiter`; they do not change live limits |
@@ -198,11 +198,20 @@ Socket.io listens on the path `/api/v1/realtime` of the API host. No API key is 
 import { io } from "socket.io-client";
 
 const socket = io("https://futboldataaggregatorapi-production.up.railway.app", { path: "/api/v1/realtime" });
-socket.emit("subscribe:live-matches");
-const ack = await socket.timeout(5000).emitWithAck("subscribe:match", matchId); // { ok: true }
+
+// Attach listeners before subscribing so no update is missed.
 socket.on("match:update", ({ matchId, homeScore, awayScore, status }) => { /* ... */ });
 socket.on("match:event", (event) => { /* GOAL, YELLOW_CARD, RED_CARD, SUBSTITUTION, VAR */ });
+
+// Either follow one match (id from GET /api/v1/matches) ...
+const matchId = "3f1c2a9e-8b7d-4c6e-9a51-2d0f4e6b7c88";
+const ack = await socket.timeout(5000).emitWithAck("subscribe:match", matchId); // { ok: true }
+
+// ... or every live match:
+// socket.emit("subscribe:live-matches");
 ```
+
+Pick one of the two subscriptions: a socket in both rooms gets every update of that match twice.
 
 | Client event | Payload | Effect |
 |---|---|---|
@@ -212,7 +221,8 @@ socket.on("match:event", (event) => { /* GOAL, YELLOW_CARD, RED_CARD, SUBSTITUTI
 | `unsubscribe:live-matches` | none | Leave `live-matches` |
 
 Every event takes an optional ack callback as its last argument. The ack is `{ ok: true }` or
-`{ ok: false, code }`:
+`{ ok: false, code }`. Match ids are case-insensitive.
+
 
 | Code | When |
 |---|---|
@@ -222,8 +232,11 @@ Every event takes an optional ack callback as its last argument. The ack is `{ o
 
 Subscribing does not check that the match exists. Limits:
 
-- **Connections:** at most `SOCKET_MAX_CONNECTIONS` (default 1000) per instance. Extra
-  connections get the connect error `SERVER_FULL`.
+- **Connections:** at most `SOCKET_MAX_CONNECTIONS` (default 1000) per instance. A full server
+  refuses the handshake: HTTP 403 with `{"code":4,"message":"SERVER_FULL"}` for polling (the
+  default first transport), or HTTP 400 with body `SERVER_FULL` for a WebSocket-only client.
+  socket.io-client reports a `connect_error` (`xhr poll error` with `description` 403, or
+  `websocket error`) and, with reconnection on, retries with backoff.
 - **Packet size:** 10 KB. A bigger packet closes the connection.
 - **Heartbeat:** ping every 25 s; a client that does not answer within 20 s is dropped.
 - **Origin:** with `CORS_ORIGINS` set, a handshake whose `Origin` header is not listed is refused
