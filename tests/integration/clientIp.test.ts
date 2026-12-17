@@ -3,7 +3,7 @@ import type { Express } from 'express';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { importAppWithEnv, type FreshApp } from './freshApp.js';
 
-let fresh: FreshApp;
+let fresh: FreshApp | undefined;
 let app: Express;
 
 beforeAll(async () => {
@@ -12,7 +12,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await fresh.close();
+  await fresh?.close();
 });
 
 describe('client IP without a trusted proxy (TRUST_PROXY_HOPS=0)', () => {

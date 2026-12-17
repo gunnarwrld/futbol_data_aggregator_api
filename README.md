@@ -156,10 +156,17 @@ to the number of proxies in front of the app so `req.ip` is the address the oute
 > then trust addresses the client wrote into `X-Forwarded-For`, so a client could spoof its IP
 > and dodge the rate limit.
 
-The Railway hop count is not verified yet (probably 1). Before setting `TRUST_PROXY_HOPS=1` there,
-deploy a temporary log of `req.ips` and the `X-Forwarded-For` header, or call `/api/v1/leagues`
-from two networks and compare `X-RateLimit-Remaining`. Repeat the two-network check after the
-change: each network should get its own count.
+The Railway hop count is not verified yet (probably 1). Set it in this order:
+
+1. Verify the trusted proxy chain on every ingress path (each public domain and any other route
+   into the service). Deploy a temporary log of `req.ips` and the raw `X-Forwarded-For` header,
+   send requests through each path, and count the entries the proxies append. A header the
+   client sends itself must stay in front of those entries.
+2. Set `TRUST_PROXY_HOPS` to that count, and remove the temporary log.
+3. After the deploy, call `/api/v1/leagues` from two networks and compare
+   `X-RateLimit-Remaining`: each network should get its own count. This only confirms the
+   change took effect. It cannot show the hop count is safe, because too many hops also gives
+   two networks separate counts.
 
 ## API
 

@@ -39,6 +39,8 @@ services:
       API_FOOTBALL_KEY: ${API_FOOTBALL_KEY:-your_api_key_here}
       API_FOOTBALL_BASE_URL: ${API_FOOTBALL_BASE_URL:-https://v3.football.api-sports.io}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-0}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
     ports:
       - '3000:3000'
     depends_on:

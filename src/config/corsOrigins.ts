@@ -1,13 +1,19 @@
 import { z } from 'zod';
 
+const EXPECTED_SYNTAX = 'a bare http(s) origin such as https://app.example.com';
+
 /**
  * Parse `CORS_ORIGINS`.
  *
- * An empty string means any origin. Otherwise the value must be a
+ * A blank string means any origin. Otherwise the value must be a
  * comma-separated list of bare `http(s)://host[:port]` origins. Each entry is
  * normalized to the form browsers send in the `Origin` header (lowercase host,
  * no default port, no trailing slash). Duplicates are removed and order is
  * preserved.
+ *
+ * A nonblank value with no origins (e.g. `","`) is an error, not a wildcard.
+ * Errors name the 1-based entry position only: an entry may contain
+ * credentials or query secrets, so it is never echoed.
  */
 export function parseCorsOrigins(raw: string): string[] {
   const trimmed = raw.trim();
@@ -16,17 +22,17 @@ export function parseCorsOrigins(raw: string): string[] {
   const seen = new Set<string>();
   const origins: string[] = [];
 
-  for (const part of trimmed.split(',')) {
+  for (const [index, part] of trimmed.split(',').entries()) {
     const token = part.trim();
     if (token.length === 0) continue;
+
+    const invalid = new Error(`CORS_ORIGINS entry ${String(index + 1)} must be ${EXPECTED_SYNTAX}`);
 
     let url: URL;
     try {
       url = new URL(token);
     } catch {
-      throw new Error(
-        `CORS_ORIGINS must be a comma-separated list of origins such as https://app.example.com (received "${token}")`,
-      );
+      throw invalid;
     }
 
     if (
@@ -37,9 +43,7 @@ export function parseCorsOrigins(raw: string): string[] {
       url.username !== '' ||
       url.password !== ''
     ) {
-      throw new Error(
-        `CORS_ORIGINS entries must be bare http(s) origins without a path (received "${token}")`,
-      );
+      throw invalid;
     }
 
     if (!seen.has(url.origin)) {
@@ -48,12 +52,18 @@ export function parseCorsOrigins(raw: string): string[] {
     }
   }
 
+  if (origins.length === 0) {
+    throw new Error(
+      `CORS_ORIGINS lists no origins; leave it empty to allow any origin, or give ${EXPECTED_SYNTAX}`,
+    );
+  }
+
   return origins;
 }
 
 /**
  * Env schema for `CORS_ORIGINS`.
- * Missing values allow any origin.
+ * Missing or blank values allow any origin.
  */
 export const corsOriginsSchema = z
   .string()
