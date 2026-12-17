@@ -29,7 +29,7 @@ export const apiFootballEnvelopeSchema = z.object({
 });
 
 /** Largest value of a PostgreSQL `integer` (int4) column. */
-const INT4_MAX = 2_147_483_647;
+export const INT4_MAX = 2_147_483_647;
 
 /**
  * Upstream id stored in an int4 column. Integers only: Prisma would round a

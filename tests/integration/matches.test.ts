@@ -222,4 +222,81 @@ describe('matches API', () => {
 
     expect((await request(app).delete(`/api/v1/matches/${id}`).set(auth)).status).toBe(204);
   });
+
+  it('validates status and scores on POST and PUT with 400', async () => {
+    const league = await createLeague();
+    const home = await createTeam({ name: 'Home', shortName: 'HOM' });
+    const away = await createTeam({ name: 'Away', shortName: 'AWY' });
+    const auth = await apiKeyHeader();
+    const body = {
+      leagueId: league.id,
+      homeTeamId: home.id,
+      awayTeamId: away.id,
+      matchDate: '2026-05-10T19:00:00.000Z',
+    };
+
+    const invalidPost = await request(app)
+      .post('/api/v1/matches')
+      .set(auth)
+      .send({ ...body, status: 'BOGUS' });
+    expect(invalidPost.status).toBe(400);
+    expect(invalidPost.body.error).toEqual(
+      expect.objectContaining({
+        code: 'BAD_REQUEST',
+        message: 'Validation failed',
+        details: { status: [expect.any(String)] },
+      }),
+    );
+
+    const missingStatus = await request(app).post('/api/v1/matches').set(auth).send(body);
+    expect(missingStatus.status).toBe(400);
+
+    const negativeScore = await request(app)
+      .post('/api/v1/matches')
+      .set(auth)
+      .send({ ...body, status: 'FINISHED', homeScore: -1, awayScore: 1.5 });
+    expect(negativeScore.status).toBe(400);
+    expect(Object.keys(negativeScore.body.error.details).sort()).toEqual([
+      'awayScore',
+      'homeScore',
+    ]);
+    expect(await prisma.match.count()).toBe(0);
+
+    const postponed = await request(app)
+      .post('/api/v1/matches')
+      .set(auth)
+      .send({ ...body, status: 'POSTPONED', homeScore: null, awayScore: null });
+    expect(postponed.status).toBe(201);
+    expect(postponed.body.data).toEqual(
+      expect.objectContaining({ status: 'POSTPONED', homeScore: null, awayScore: null }),
+    );
+    const id = postponed.body.data.id as string;
+
+    const invalidPut = await request(app)
+      .put(`/api/v1/matches/${id}`)
+      .set(auth)
+      .send({ status: 'IN_PLAY' });
+    expect(invalidPut.status).toBe(400);
+    expect(invalidPut.body.error.details).toEqual({ status: [expect.any(String)] });
+
+    const invalidPenalty = await request(app)
+      .put(`/api/v1/matches/${id}`)
+      .set(auth)
+      .send({ penaltyHome: 'four' });
+    expect(invalidPenalty.status).toBe(400);
+
+    // status is optional on PUT, so a score-only update still works.
+    const scoreOnly = await request(app)
+      .put(`/api/v1/matches/${id}`)
+      .set(auth)
+      .send({ homeScore: 3, awayScore: 0, penaltyHome: null });
+    expect(scoreOnly.status).toBe(200);
+    expect(scoreOnly.body.data).toEqual(
+      expect.objectContaining({ status: 'POSTPONED', homeScore: 3, awayScore: 0 }),
+    );
+
+    // Without a key the request is refused before the body is checked.
+    const anonymous = await request(app).put(`/api/v1/matches/${id}`).send({ status: 'BOGUS' });
+    expect(anonymous.status).toBe(401);
+  });
 });
