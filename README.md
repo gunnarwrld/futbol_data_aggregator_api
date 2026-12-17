@@ -25,8 +25,8 @@ double-spend the 100-requests-a-day free API-Football quota.
 - **Quota-aware sync.** Four BullMQ job schedulers (leagues daily, teams daily, fixtures every 6 hours,
   live scores every 60 seconds). Only the leagues in `SYNC_LEAGUE_IDS` are requested, live polling only
   calls upstream while a watched match is near kickoff, and a 403 or 429 stops the loop and backs off.
-- **Real-time push.** `match:update` and `match:event` go out on Socket.io (path `/api/v1/realtime`) to
-  per-match and `live-matches` rooms when a score, status or event changes.
+- **Real-time push.** `match:update`, `match:event` and `match:event:updated` go out on Socket.io (path
+  `/api/v1/realtime`) to per-match and `live-matches` rooms when a score, status or event changes.
 - **API keys and rate limits.** Reads are public; writes need an API key and key administration needs
   an admin key. Keys are stored as SHA-256 hashes. A Redis sliding window allows 50 requests/hour
   anonymously and 1,000 or 5,000 per key, and sets `X-RateLimit-*` headers.
@@ -220,6 +220,58 @@ unless the match went to penalties (`statusShort` `P` or `PEN`).
 optional on `PUT`), and `homeScore`, `awayScore`, `penaltyHome` and `penaltyAway` must be
 non-negative integers or `null`. A bad value is a `400` with the field in `details`.
 
+### Match events
+
+A match's `events` (detail and live endpoints, and the `match:event` payload) look like this. The
+detail endpoint orders them by `minute`, then `extraMinute`, so 90 comes before 90+4.
+
+```json
+{
+  "id": "0b9f2d1e-6c4a-4a8e-9d3f-1f2e3d4c5b6a",
+  "matchId": "3f1c2a9e-8b7d-4c6e-9a51-2d0f4e6b7c88",
+  "teamId": "8a7b6c5d-4e3f-4a1b-9c8d-7e6f5a4b3c2d",
+  "playerId": "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a",
+  "eventType": "PENALTY_GOAL",
+  "minute": 90,
+  "extraMinute": 4,
+  "detail": "Penalty",
+  "playerName": "Pepe",
+  "createdAt": "2026-05-01T16:52:10.000Z"
+}
+```
+
+That event happened at 90+4. `extraMinute` is the stoppage time and is `null` outside it.
+`detail` is the raw API-Football detail and `playerName` the raw player name (also set when the player
+is not in our database). All three are `null` on events stored before the match event identity
+migration.
+
+`eventType` comes from the API-Football `type` and `detail`, compared case-insensitively:
+
+| `eventType` | API-Football `type` / `detail` |
+|---|---|
+| `GOAL` | `Goal` / `Normal Goal`, or any other goal detail not listed here |
+| `OWN_GOAL` | `Goal` / `Own Goal` |
+| `PENALTY_GOAL` | `Goal` / `Penalty` (scored) |
+| `MISSED_PENALTY` | `Goal` / `Missed Penalty`. Not a goal |
+| `YELLOW_CARD` | `Card` / `Yellow Card` |
+| `SECOND_YELLOW` | `Card` / `Second Yellow card`. The player is sent off |
+| `RED_CARD` | `Card` / `Red Card` |
+| `CARD` | `Card` with any other detail |
+| `SUBSTITUTION` | `subst` |
+| `VAR` | `Var` (for example `Goal cancelled`) |
+| other | Any other type, in upper case |
+
+The detail strings come from third-party mirrors of the API-Football v3 docs. They have not been
+checked against a real response or the official documentation. An unknown goal detail is stored as
+`GOAL` with the raw `detail`, so it can be remapped later.
+
+Each event is stored once per match under a key built from the upstream team id, type, `elapsed`,
+`extra` and player id (database constraint on `matchId` plus that key). The detail and the assist are
+not part of the key, because API-Football often fills in the assist or corrects the detail after the
+first report. When the type, detail, player or player name of a stored event changes upstream, the
+row is updated in place and `match:event:updated` is sent once with the new values. A goal that VAR
+cancels stays stored; the `VAR` event is stored next to it.
+
 ### Realtime
 
 Socket.io listens on the path `/api/v1/realtime` of the API host. No API key is needed.
@@ -232,7 +284,10 @@ const socket = io("https://futboldataaggregatorapi-production.up.railway.app", {
 // Attach listeners before subscribing so no update is missed.
 // Scores can be null before kickoff; status is a value from the table above.
 socket.on("match:update", ({ matchId, homeScore, awayScore, status }) => { /* ... */ });
-socket.on("match:event", (event) => { /* GOAL, YELLOW_CARD, RED_CARD, SUBSTITUTION, VAR */ });
+// event has the shape shown under "Match events"; eventType is a value from that table.
+socket.on("match:event", (event) => { /* a new event */ });
+// Same shape. A stored event whose type, detail or player changed upstream: replace it by id.
+socket.on("match:event:updated", (event) => { /* ... */ });
 
 // Either follow one match (id from GET /api/v1/matches) ...
 const matchId = "3f1c2a9e-8b7d-4c6e-9a51-2d0f4e6b7c88";
@@ -246,7 +301,7 @@ Pick one of the two subscriptions: a socket in both rooms gets every update of t
 
 | Client event | Payload | Effect |
 |---|---|---|
-| `subscribe:match` | match id (uuid string) | Join `match:<id>`: that match's `match:update` and `match:event` |
+| `subscribe:match` | match id (uuid string) | Join `match:<id>`: that match's `match:update`, `match:event` and `match:event:updated` |
 | `unsubscribe:match` | match id (uuid string) | Leave `match:<id>` |
 | `subscribe:live-matches` | none | Join `live-matches`: updates and events of every live match |
 | `unsubscribe:live-matches` | none | Leave `live-matches` |
@@ -354,6 +409,22 @@ each message.
 ```
 
 ## Changes
+
+### Unreleased
+
+Live match events (issue #22):
+
+- A missed penalty is `MISSED_PENALTY`, no longer `GOAL`. A second yellow is `SECOND_YELLOW`, no
+  longer `YELLOW_CARD`. New types `OWN_GOAL` and `PENALTY_GOAL`; see [Match events](#match-events).
+- Two events of one team in the same minute (for example goals at 90+2 and 90+5) are both stored.
+  They were dropped before.
+- Events have new fields `extraMinute`, `detail` and `playerName`.
+- New Socket.io event `match:event:updated` when a stored event is corrected upstream.
+
+The migration adds the columns and gives every existing event a key of its own
+(`legacy:<id>`), because old rows lack the upstream ids a real key is built from. If a match is
+live while the migration is deployed, its earlier events are stored once more on the next live sync
+tick (with the new fields) and sent again as `match:event`. Old events keep `null` in the new fields.
 
 ### 0.2.0
 
