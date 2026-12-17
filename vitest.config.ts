@@ -33,7 +33,6 @@ export default defineConfig({
         'src/config/database.ts',
         'src/config/redis.ts',
         'src/config/queue.ts',
-        'src/config/socket.ts',
         'src/types/**',
       ],
       thresholds: {

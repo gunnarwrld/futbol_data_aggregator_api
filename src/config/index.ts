@@ -27,6 +27,12 @@ const envSchema = z.object({
    */
   CORS_ORIGINS: corsOriginsSchema,
 
+  /**
+   * Most Socket.io connections this instance accepts at once.
+   * Connections over the cap get a `SERVER_FULL` connect error.
+   */
+  SOCKET_MAX_CONNECTIONS: z.coerce.number().int().positive().default(1000),
+
   /* ── Database (PostgreSQL via Prisma) ──────────────────── */
   DATABASE_URL: z.url(),
 
