@@ -140,7 +140,8 @@ value is missing or invalid.
 | `SYNC_SEASON` | no | `2024` | Season year for team and fixture sync. The free plan serves 2022–2024 only |
 | `PORT` | no | `3000` | HTTP port |
 | `TRUST_PROXY_HOPS` | no | `0` | Reverse proxies (0–5) whose `X-Forwarded-For` hop Express trusts for `req.ip`, the anonymous rate-limit key. See [Behind a proxy](#behind-a-proxy) |
-| `CORS_ORIGINS` | no | empty | Comma-separated browser origins allowed by CORS. Empty allows any origin. Credentials are never allowed |
+| `CORS_ORIGINS` | no | empty | Comma-separated browser origins allowed by CORS. Empty allows any origin. Credentials are never allowed. Also restricts the [realtime](#realtime) handshake |
+| `SOCKET_MAX_CONNECTIONS` | no | `1000` | Most Socket.io connections one instance accepts. Extra connections get a `SERVER_FULL` connect error |
 | `NODE_ENV` | no | `development` | `development`, `production` or `test` |
 | `LOG_LEVEL` | no | `info` | Pino level |
 | `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX_REQUESTS` | no | `900000`, `100` | Only the unmounted `rateLimiter`; they do not change live limits |
@@ -189,16 +190,47 @@ All routes except `/health` live under `/api/v1`. List responses are
 Send a key as `x-api-key: fda_<64 hex chars>`. An unknown, revoked or expired key is a `401`, not
 anonymous access; a non-admin key on key routes is `403 ADMIN_KEY_REQUIRED`.
 
-Subscribe to live updates:
+### Realtime
+
+Socket.io listens on the path `/api/v1/realtime` of the API host. No API key is needed.
 
 ```javascript
 import { io } from "socket.io-client";
 
 const socket = io("https://futboldataaggregatorapi-production.up.railway.app", { path: "/api/v1/realtime" });
 socket.emit("subscribe:live-matches");
+const ack = await socket.timeout(5000).emitWithAck("subscribe:match", matchId); // { ok: true }
 socket.on("match:update", ({ matchId, homeScore, awayScore, status }) => { /* ... */ });
 socket.on("match:event", (event) => { /* GOAL, YELLOW_CARD, RED_CARD, SUBSTITUTION, VAR */ });
 ```
+
+| Client event | Payload | Effect |
+|---|---|---|
+| `subscribe:match` | match id (uuid string) | Join `match:<id>`: that match's `match:update` and `match:event` |
+| `unsubscribe:match` | match id (uuid string) | Leave `match:<id>` |
+| `subscribe:live-matches` | none | Join `live-matches`: updates and events of every live match |
+| `unsubscribe:live-matches` | none | Leave `live-matches` |
+
+Every event takes an optional ack callback as its last argument. The ack is `{ ok: true }` or
+`{ ok: false, code }`:
+
+| Code | When |
+|---|---|
+| `INVALID_MATCH_ID` | The payload is not a uuid string. No room is joined or left |
+| `TOO_MANY_SUBSCRIPTIONS` | The socket is already in 50 match rooms. Joining a room it is already in, or `live-matches`, does not count |
+| `RATE_LIMITED` | The socket sent more than 20 events in 10 seconds. The event is dropped |
+
+Subscribing does not check that the match exists. Limits:
+
+- **Connections:** at most `SOCKET_MAX_CONNECTIONS` (default 1000) per instance. Extra
+  connections get the connect error `SERVER_FULL`.
+- **Packet size:** 10 KB. A bigger packet closes the connection.
+- **Heartbeat:** ping every 25 s; a client that does not answer within 20 s is dropped.
+- **Origin:** with `CORS_ORIGINS` set, a handshake whose `Origin` header is not listed is refused
+  (`403` for polling, a failed upgrade for WebSocket). Clients that send no `Origin` header (not
+  browsers) are accepted. With `CORS_ORIGINS` empty, any origin is accepted.
+- **Several instances:** rooms are in memory, so a client only gets the updates that its own
+  instance emits. There is no Redis adapter yet.
 
 ## Sync schedule
 
