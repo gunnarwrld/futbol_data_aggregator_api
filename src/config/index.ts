@@ -29,7 +29,8 @@ const envSchema = z.object({
 
   /**
    * Most Socket.io connections this instance accepts at once.
-   * Connections over the cap get a `SERVER_FULL` connect error.
+   * Over the cap the handshake is refused; `SERVER_FULL` is the message in
+   * the response body.
    */
   SOCKET_MAX_CONNECTIONS: z.coerce.number().int().positive().default(1000),
 

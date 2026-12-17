@@ -83,7 +83,8 @@ export function initializeSocket(
     pingInterval: 25_000,
     // Runs on the Engine.IO handshake only. A refusal answers the handshake
     // (403 for polling, 400 for a WebSocket upgrade) and creates no Engine.IO
-    // client, so refused connections hold nothing and never count.
+    // client, so refused connections hold nothing and never count. The
+    // connection cap here is the fast path; the hard cap is below.
     allowRequest: (req, callback) => {
       // CORS headers alone do not stop WebSocket upgrades, so refuse the
       // handshake itself. Clients without an Origin header are not browsers
@@ -111,6 +112,25 @@ export function initializeSocket(
 
   const instance = new SocketIOServer(server, options);
   io = instance;
+
+  // Hard cap. allowRequest above is only a fast path: Engine.IO counts a
+  // client after an await, so handshakes pipelined in one TCP chunk can all
+  // pass it. Here the count already includes this client and is exact.
+  // `close(true)` discards the transport, so the slot is freed at once
+  // instead of waiting for the next poll.
+  instance.engine.on(
+    'connection',
+    (rawSocket: { id: string; close: (discard?: boolean) => void }) => {
+      const clientsCount = instance.engine.clientsCount;
+      if (clientsCount > limits.maxConnections) {
+        logger.warn(
+          { clientsCount, maxConnections: limits.maxConnections, engineId: rawSocket.id },
+          'Realtime connection closed: server full',
+        );
+        rawSocket.close(true);
+      }
+    },
+  );
 
   instance.on('connection', (socket) => {
     logger.debug({ socketId: socket.id }, 'Client connected to realtime layer');

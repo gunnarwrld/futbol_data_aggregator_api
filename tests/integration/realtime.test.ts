@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
+import { connect as connectTcp, type Socket as TcpSocket } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import type { Server as SocketIOServer } from 'socket.io';
 import {
@@ -18,6 +19,7 @@ const PATH = '/api/v1/realtime';
 let io: SocketIOServer | undefined;
 let baseUrl = '';
 const clients: Socket[] = [];
+const tcpSockets: TcpSocket[] = [];
 
 /** Attach Socket.io to a fresh HTTP server on a random port. */
 async function startServer(
@@ -96,6 +98,9 @@ function matchRooms(server: SocketIOServer): string[] {
 afterEach(async () => {
   for (const client of clients.splice(0)) {
     client.disconnect();
+  }
+  for (const tcp of tcpSockets.splice(0)) {
+    tcp.destroy();
   }
   try {
     await io?.close();
@@ -378,6 +383,40 @@ describe('connection cap (SOCKET_MAX_CONNECTIONS)', () => {
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(3);
     expect(results.filter((result) => result.status === 'rejected')).toHaveLength(2);
     expect(server.engine.clientsCount).toBe(3);
+  });
+
+  it('closes Engine.IO sockets over the cap when pipelined handshakes race past allowRequest', async () => {
+    const server = await startServer(initializeSocket, { maxConnections: 1 });
+    const engineSockets: { readyState: string }[] = [];
+    server.engine.on('connection', (raw: { readyState: string }) => engineSockets.push(raw));
+
+    // Several handshakes in one TCP chunk: Node parses them all, and every
+    // allowRequest runs before any handshake is counted.
+    const handshakes = 3;
+    const port = Number(new URL(baseUrl).port);
+    const request =
+      `GET ${PATH}/?EIO=4&transport=polling HTTP/1.1\r\n` +
+      `Host: 127.0.0.1:${String(port)}\r\n` +
+      'Connection: keep-alive\r\n\r\n';
+    const tcp = connectTcp(port, '127.0.0.1');
+    tcpSockets.push(tcp);
+    let received = '';
+    await new Promise<void>((resolve, reject) => {
+      tcp.on('data', (chunk: Buffer) => {
+        received += chunk.toString();
+        if (received.split('HTTP/1.1 ').length - 1 >= handshakes) resolve();
+      });
+      tcp.on('error', reject);
+      tcp.on('close', () => {
+        resolve();
+      });
+      tcp.once('connect', () => tcp.write(request.repeat(handshakes)));
+    });
+
+    // All three passed allowRequest; the hard cap closed the two extra ones.
+    expect(engineSockets).toHaveLength(handshakes);
+    expect(server.engine.clientsCount).toBe(1);
+    expect(engineSockets.map((raw) => raw.readyState)).toEqual(['open', 'closed', 'closed']);
   });
 
   it('keeps no Engine.IO client for a refused handshake', async () => {
