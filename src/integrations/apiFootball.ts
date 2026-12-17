@@ -318,13 +318,51 @@ function backoffDelayMs(attempt: number): number {
   return Math.round(base * (1 - RETRY_JITTER + Math.random() * 2 * RETRY_JITTER));
 }
 
-/** IMF-fixdate, the HTTP date format servers must send (RFC 9110). */
-const HTTP_DATE = /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /**
- * `Retry-After` as unsigned delay-seconds or an HTTP date, capped at
+ * IMF-fixdate, the HTTP date format servers must send, e.g.
+ * `Thu, 17 Dec 2026 10:00:08 GMT`.
+ *
+ * RFC 9110 section 5.6.7 also asks recipients to accept the obsolete RFC 850
+ * and asctime forms. They are deliberately not parsed here: API-Football sits
+ * behind servers that send IMF-fixdate, and any other form falls back to the
+ * normal backoff, which is always safe.
+ */
+const IMF_FIXDATE =
+  /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+
+/**
+ * Epoch ms of a strictly valid IMF-fixdate, or undefined. The day and time
+ * must exist (no Feb 30, no 25:00) and the weekday must match the date.
+ */
+function parseImfFixdate(value: string): number | undefined {
+  const match = IMF_FIXDATE.exec(value);
+  if (!match) return undefined;
+
+  const [, weekday, day, month, year, hour, minute, second] = match;
+  const parts = [year, day, hour, minute, second].map(Number);
+  const [y = NaN, d = NaN, h = NaN, min = NaN, sec = NaN] = parts;
+  const ms = Date.UTC(y, MONTHS.indexOf(month ?? ''), d, h, min, sec);
+
+  // Date.UTC rolls out-of-range fields over (Feb 30 becomes Mar 2), so a
+  // valid date must read back with the same day, time and weekday.
+  const date = new Date(ms);
+  const valid =
+    date.getUTCDate() === d &&
+    date.getUTCHours() === h &&
+    date.getUTCMinutes() === min &&
+    date.getUTCSeconds() === sec &&
+    WEEKDAYS[date.getUTCDay()] === weekday;
+
+  return valid ? ms : undefined;
+}
+
+/**
+ * `Retry-After` as unsigned delay-seconds or a strict IMF-fixdate, capped at
  * `MAX_RETRY_AFTER_MS`. Returns undefined when absent or in any other form
- * (`-1`, `1.5`), which `Date.parse` would otherwise read as a date in 2001.
+ * (`-1`, `1.5`, RFC 850, asctime), which then uses the normal backoff.
  */
 function parseRetryAfterMs(header: string | null): number | undefined {
   if (header === null) return undefined;
@@ -333,12 +371,11 @@ function parseRetryAfterMs(header: string | null): number | undefined {
   let delayMs: number;
   if (/^\d+$/.test(value)) {
     delayMs = Number(value) * 1_000;
-  } else if (HTTP_DATE.test(value)) {
-    delayMs = Date.parse(value) - Date.now();
   } else {
-    return undefined;
+    const dateMs = parseImfFixdate(value);
+    if (dateMs === undefined) return undefined;
+    delayMs = dateMs - Date.now();
   }
-  if (Number.isNaN(delayMs)) return undefined;
 
   return Math.min(Math.max(delayMs, 0), MAX_RETRY_AFTER_MS);
 }

@@ -124,7 +124,7 @@ describe('apiFootball', () => {
   });
 });
 
-const recordedFixtures = JSON.parse(
+const handWrittenFixtures = JSON.parse(
   readFileSync(
     new URL('../fixtures/apiFootball/fixtures-league-39-season-2024.json', import.meta.url),
     'utf8',
@@ -412,11 +412,11 @@ describe('apiFootball resilience', () => {
       await expect(request).resolves.toMatchObject({ response: [] });
     });
 
-    it('honours Retry-After as an HTTP date', async () => {
+    it('honours Retry-After as an IMF-fixdate', async () => {
       vi.setSystemTime(new Date('2026-05-01T12:00:00Z'));
       fetchMock
         .mockResolvedValueOnce(
-          statusResponse(503, { 'Retry-After': new Date('2026-05-01T12:00:04Z').toUTCString() }),
+          statusResponse(503, { 'Retry-After': 'Fri, 01 May 2026 12:00:04 GMT' }),
         )
         .mockResolvedValueOnce(okResponse(envelope([])));
 
@@ -442,6 +442,22 @@ describe('apiFootball resilience', () => {
       await expect(request).resolves.toMatchObject({ response: [] });
     });
 
+    it('caps a Retry-After HTTP date at 10 s', async () => {
+      vi.setSystemTime(new Date('2026-12-17T10:00:00Z'));
+      fetchMock
+        .mockResolvedValueOnce(
+          statusResponse(503, { 'Retry-After': 'Thu, 17 Dec 2026 11:00:00 GMT' }),
+        )
+        .mockResolvedValueOnce(okResponse(envelope([])));
+
+      const request = apiFootball.get('/fixtures');
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await expect(request).resolves.toMatchObject({ response: [] });
+    });
+
     it('caps Retry-After at 10 s', async () => {
       const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
       fetchMock
@@ -460,21 +476,33 @@ describe('apiFootball resilience', () => {
       );
     });
 
-    it.each(['soon', '-1', '1.5', 'Foo, 99 Bar 2015 07:28:00 GMT'])(
-      'falls back to the backoff when Retry-After is %s',
-      async (retryAfter) => {
-        fetchMock
-          .mockResolvedValueOnce(statusResponse(503, { 'Retry-After': retryAfter }))
-          .mockResolvedValueOnce(okResponse(envelope([])));
+    it.each([
+      'soon',
+      '-1',
+      '1.5',
+      'Foo, 99 Bar 2015 07:28:00 GMT',
+      // Invalid weekday token, then a real token that does not match the date.
+      'Foo, 17 Dec 2026 10:00:08 GMT',
+      'Mon, 17 Dec 2026 10:00:08 GMT',
+      // Impossible day and time.
+      'Mon, 30 Feb 2026 10:00:08 GMT',
+      'Thu, 17 Dec 2026 25:00:08 GMT',
+      'Thu, 17 Dec 2026 10:00:08 UTC',
+      // Obsolete RFC 850 and asctime forms (RFC 9110 section 5.6.7).
+      'Thursday, 17-Dec-26 10:00:08 GMT',
+      'Thu Dec 17 10:00:08 2026',
+    ])('falls back to the backoff when Retry-After is %s', async (retryAfter) => {
+      fetchMock
+        .mockResolvedValueOnce(statusResponse(503, { 'Retry-After': retryAfter }))
+        .mockResolvedValueOnce(okResponse(envelope([])));
 
-        const request = apiFootball.get('/fixtures');
-        await vi.advanceTimersByTimeAsync(999);
-        expect(fetchMock).toHaveBeenCalledTimes(1);
-        await vi.advanceTimersByTimeAsync(1);
-        expect(fetchMock).toHaveBeenCalledTimes(2);
-        await expect(request).resolves.toMatchObject({ response: [] });
-      },
-    );
+      const request = apiFootball.get('/fixtures');
+      await vi.advanceTimersByTimeAsync(999);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await expect(request).resolves.toMatchObject({ response: [] });
+    });
   });
 });
 
@@ -489,9 +517,9 @@ describe('apiFootball schema validation', () => {
     fetchMock.mockReset();
   });
 
-  it('accepts a recorded fixtures response, keeping unknown fields', async () => {
+  it('accepts the hand-written fixtures response, keeping unknown fields', async () => {
     const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
-    fetchMock.mockResolvedValue(okResponse(recordedFixtures));
+    fetchMock.mockResolvedValue(okResponse(handWrittenFixtures));
 
     const data = await apiFootball.get(
       '/fixtures',
@@ -518,7 +546,7 @@ describe('apiFootball schema validation', () => {
     ['a date without an offset', (f) => (f.fixture.date = '2024-08-17T11:30:00')],
   ])('drops only the fixture with %s', async (_case, corrupt) => {
     const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
-    const [first, second] = structuredClone(recordedFixtures.response) as [
+    const [first, second] = structuredClone(handWrittenFixtures.response) as [
       Record<string, any>,
       Record<string, any>,
     ];
@@ -564,7 +592,7 @@ describe('apiFootball schema validation', () => {
   });
 
   it('accepts fixture.status.elapsed: null', async () => {
-    fetchMock.mockResolvedValue(okResponse(recordedFixtures));
+    fetchMock.mockResolvedValue(okResponse(handWrittenFixtures));
 
     const data = await apiFootball.get('/fixtures', undefined, {
       schema: apiFootballFixtureSchema,
@@ -577,7 +605,7 @@ describe('apiFootball schema validation', () => {
 
   it('drops one malformed fixture, returns the valid ones and warns once', async () => {
     const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
-    const [first, second, third] = recordedFixtures.response as [
+    const [first, second, third] = handWrittenFixtures.response as [
       Record<string, unknown>,
       Record<string, unknown>,
       Record<string, unknown>,
