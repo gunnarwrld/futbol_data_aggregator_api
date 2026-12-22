@@ -85,20 +85,31 @@ export const syncMatchesService = {
           season: seasonYear,
         });
 
+        const teamExternalIds = [
+          ...new Set(response.response.flatMap((item) => [item.teams.home.id, item.teams.away.id])),
+        ];
+
+        const teams =
+          teamExternalIds.length === 0
+            ? []
+            : await prisma.team.findMany({
+                where: { externalId: { in: teamExternalIds } },
+                select: { id: true, externalId: true },
+              });
+
+        const teamIdByExternalId = new Map<number, string>();
+        for (const team of teams) {
+          if (team.externalId !== null) {
+            teamIdByExternalId.set(team.externalId, team.id);
+          }
+        }
+
         for (const item of response.response) {
           try {
-            // Resolve home and away teams by their externalId
-            const homeTeam = await prisma.team.findUnique({
-              where: { externalId: item.teams.home.id },
-              select: { id: true },
-            });
+            const homeTeamId = teamIdByExternalId.get(item.teams.home.id);
+            const awayTeamId = teamIdByExternalId.get(item.teams.away.id);
 
-            const awayTeam = await prisma.team.findUnique({
-              where: { externalId: item.teams.away.id },
-              select: { id: true },
-            });
-
-            if (!homeTeam || !awayTeam) {
+            if (!homeTeamId || !awayTeamId) {
               logger.warn(
                 {
                   fixtureId: item.fixture.id,
@@ -117,8 +128,8 @@ export const syncMatchesService = {
               create: {
                 externalId: item.fixture.id,
                 leagueId: league.id,
-                homeTeamId: homeTeam.id,
-                awayTeamId: awayTeam.id,
+                homeTeamId,
+                awayTeamId,
                 matchDate: new Date(item.fixture.date),
                 status,
                 homeScore: item.goals.home ?? 0,
