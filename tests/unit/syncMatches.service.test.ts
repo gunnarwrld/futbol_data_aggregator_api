@@ -153,6 +153,54 @@ describe('syncMatchesService', () => {
     expect(prisma.team.findUnique).not.toHaveBeenCalled();
   });
 
+  it('skips malformed fixtures and still upserts the valid ones with one team query', async () => {
+    const error = vi.spyOn(logger, 'error');
+    const missingAway = fixture(2, 'NS', 30, 40, { home: 0, away: 0 }) as unknown as {
+      teams: { away?: unknown };
+    };
+    delete missingAway.teams.away;
+    const nullFixture = { ...fixture(4, 'NS', 50, 60, { home: 0, away: 0 }), fixture: null };
+    const outOfRangeTeam = fixture(5, 'NS', 2_147_483_648, 20, { home: 0, away: 0 });
+    const fractionalTeam = fixture(6, 'NS', 10, 1.5, { home: 0, away: 0 });
+    vi.mocked(apiFootball.get).mockResolvedValue({
+      response: [
+        fixture(1, 'NS', 10, 20, { home: 0, away: 0 }),
+        missingAway,
+        nullFixture,
+        outOfRangeTeam,
+        fractionalTeam,
+        fixture(3, 'FT', 20, 10, { home: 1, away: 2 }),
+      ],
+    } as unknown as Awaited<ReturnType<typeof apiFootball.get>>);
+
+    const result = await syncMatchesService.syncAll();
+
+    expect(result).toEqual({ synced: 2, errors: 4 });
+    expect(prisma.team.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.team.findMany).toHaveBeenCalledWith({
+      where: { externalId: { in: [10, 20] } },
+      select: { id: true, externalId: true },
+    });
+    const upserted = vi
+      .mocked(prisma.match.upsert)
+      .mock.calls.map((call) => (call[0] as { create: { externalId: number } }).create.externalId);
+    expect(upserted).toEqual([1, 3]);
+    const teamMessage =
+      'Skipping fixture — missing or invalid home or away team in provider response';
+    expect(error).toHaveBeenCalledWith({ fixtureId: 2 }, teamMessage);
+    expect(error).toHaveBeenCalledWith(
+      { fixtureId: undefined },
+      'Skipping fixture — missing or invalid fixture metadata in provider response',
+    );
+    expect(error).toHaveBeenCalledWith({ fixtureId: 5 }, teamMessage);
+    expect(error).toHaveBeenCalledWith({ fixtureId: 6 }, teamMessage);
+    expect(error).not.toHaveBeenCalledWith(
+      expect.objectContaining({ leagueExternalId: 94 }),
+      'Failed to fetch fixtures for league',
+    );
+    error.mockRestore();
+  });
+
   it('counts a provider failure for a league and a failed upsert separately', async () => {
     vi.mocked(prisma.league.findMany).mockResolvedValue([
       { id: 'league-1', externalId: 94 },
