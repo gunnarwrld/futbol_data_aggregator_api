@@ -1,6 +1,7 @@
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { app } from '../../src/app.js';
+import { redis } from '../../src/config/redis.js';
 import { apiKeyHeader, createPlayer, createTeam } from './fixtures.js';
 
 const MISSING_ID = '00000000-0000-4000-8000-000000000088';
@@ -15,6 +16,27 @@ describe('teams API', () => {
     expect(response.status).toBe(200);
     expect(response.body.data).toHaveLength(1);
     expect(response.body.data[0].name).toBe('FC Porto');
+  });
+
+  it('caches numeric-looking name filters separately in either order', async () => {
+    await createTeam({ name: 'Club 01', shortName: 'C01' });
+    await createTeam({ name: 'Club 1B', shortName: 'C1B' });
+
+    for (const order of [
+      ['01', '1'],
+      ['1', '01'],
+    ]) {
+      await redis.flushdb();
+      const results = new Map<string, string[]>();
+      for (const name of order) {
+        const response = await request(app).get(`/api/v1/teams?name=${name}`);
+        expect(response.status).toBe(200);
+        expect(response.headers['x-cache']).toBe('MISS');
+        results.set(name, response.body.data.map((team: { name: string }) => team.name).sort());
+      }
+      expect(results.get('01')).toEqual(['Club 01']);
+      expect(results.get('1')).toEqual(['Club 01', 'Club 1B']);
+    }
   });
 
   it('creates, updates, and deletes a team', async () => {

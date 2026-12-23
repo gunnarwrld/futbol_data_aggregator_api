@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { type Request, type Response, type NextFunction } from 'express';
 import { redis } from '../config/redis.js';
 import { logger } from '../config/logger.js';
@@ -45,22 +45,37 @@ function versionRedisKey(family: string): string {
 }
 
 /**
+ * A new random version. Versions are never reused, so a version read before
+ * the key was lost (e.g. Redis restarted empty) cannot match a later one.
+ */
+function freshVersion(): string {
+  return randomBytes(8).toString('hex');
+}
+
+/**
  * Current namespace version for a cache prefix.
- * Missing keys start at `1` so the first reader and a concurrent SET NX agree.
+ * A missing key gets a fresh version; SET NX makes concurrent readers agree.
  */
 export async function namespaceVersion(prefix: string): Promise<string> {
   const key = versionRedisKey(cacheFamily(prefix));
   const existing = await redis.get(key);
   if (existing !== null) return existing;
 
-  const created = await redis.set(key, '1', 'NX');
-  if (created === 'OK') return '1';
+  const fresh = freshVersion();
+  const created = await redis.set(key, fresh, 'NX');
+  if (created === 'OK') return fresh;
 
-  return (await redis.get(key)) ?? '1';
+  return (await redis.get(key)) ?? fresh;
 }
 
-function normalizeQueryValue(value: string): string {
-  if (!/^-?\d+$/.test(value)) return value;
+/**
+ * Query names the controllers parse with `Number()`. Only these are
+ * normalised, so text filters such as `name=01` keep their exact value.
+ */
+const NUMERIC_QUERY_PARAMS: ReadonlySet<string> = new Set(['page', 'limit']);
+
+function normalizeQueryValue(name: string, value: string): string {
+  if (!NUMERIC_QUERY_PARAMS.has(name) || !/^-?\d+$/.test(value)) return value;
 
   const asNumber = Number(value);
   if (!Number.isSafeInteger(asNumber)) return value;
@@ -86,7 +101,7 @@ function canonicalQuery(
 
   for (const [name, value] of params.entries()) {
     if (allowed !== null && !allowed.has(name)) continue;
-    entries.push([name, normalizeQueryValue(value)]);
+    entries.push([name, normalizeQueryValue(name, value)]);
   }
 
   entries.sort(([leftName, leftValue], [rightName, rightValue]) => {
@@ -111,7 +126,7 @@ function boundCacheKey(prefix: string, version: string, canonical: string): stri
 
 /**
  * Canonical cache key: prefix, namespace version, path, and a sorted query.
- * Parameter order does not matter. Numeric values drop leading zeros.
+ * Parameter order does not matter. `page` and `limit` drop leading zeros.
  * When `allowedQueryParams` is set, unknown names are omitted.
  */
 export function buildCacheKey(
@@ -125,6 +140,44 @@ export function buildCacheKey(
   return boundCacheKey(prefix, version, canonical);
 }
 
+/**
+ * Writes the cache entry only if the family version still matches, in one
+ * Redis command, so an invalidation cannot land between the check and the
+ * write. A missing version key means the reader's version was lost, so
+ * nothing is written.
+ */
+const SET_IF_VERSION_SCRIPT = `
+local current = redis.call('GET', KEYS[1])
+if current == false or current ~= ARGV[1] then
+  return 0
+end
+redis.call('SETEX', KEYS[2], ARGV[2], ARGV[3])
+return 1
+`;
+
+/**
+ * Atomically store `body` under `cacheKey` if the version of `prefix` is
+ * still `version`. Returns whether the entry was written.
+ */
+export async function setIfVersion(
+  prefix: string,
+  version: string,
+  cacheKey: string,
+  ttlSeconds: number,
+  body: unknown,
+): Promise<boolean> {
+  const written = await redis.eval(
+    SET_IF_VERSION_SCRIPT,
+    2,
+    versionRedisKey(cacheFamily(prefix)),
+    cacheKey,
+    version,
+    String(ttlSeconds),
+    JSON.stringify(body),
+  );
+  return written === 1;
+}
+
 async function storeIfCurrent(
   cacheKey: string,
   ttlSeconds: number,
@@ -133,13 +186,10 @@ async function storeIfCurrent(
   version: string,
 ): Promise<void> {
   try {
-    const current = await namespaceVersion(prefix);
-    if (current !== version) {
-      logger.debug({ cacheKey, version, current }, 'Skipping stale cache refill');
-      return;
+    const written = await setIfVersion(prefix, version, cacheKey, ttlSeconds, body);
+    if (!written) {
+      logger.debug({ cacheKey, version }, 'Skipping stale cache refill');
     }
-
-    await redis.setex(cacheKey, ttlSeconds, JSON.stringify(body));
   } catch (err) {
     logger.error({ err, cacheKey }, 'Failed to write to cache');
   }
@@ -228,7 +278,7 @@ export const cacheMiddleware = (
 };
 
 /**
- * Invalidate cache entries for a resource family by bumping its version.
+ * Invalidate cache entries for a resource family by giving it a fresh version.
  * Old keys expire with their TTL. Callers still pass patterns such as
  * `matches:*`; live and list prefixes share the `matches` family.
  *
@@ -243,7 +293,8 @@ export async function invalidateCache(pattern: string): Promise<void> {
   const family = cacheFamily(pattern);
 
   try {
-    const version = await redis.incr(versionRedisKey(family));
+    const version = freshVersion();
+    await redis.set(versionRedisKey(family), version);
     logger.debug(
       { pattern, family, version, durationMs: Date.now() - started },
       'Cache invalidated',

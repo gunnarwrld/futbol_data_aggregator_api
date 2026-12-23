@@ -18,6 +18,7 @@ vi.mock('../../src/config/redis.js', () => ({
     set: vi.fn().mockResolvedValue('OK'),
     setex: vi.fn().mockResolvedValue('OK'),
     incr: vi.fn().mockResolvedValue(2),
+    eval: vi.fn(),
     del: vi.fn(),
     keys: vi.fn(),
   },
@@ -46,6 +47,27 @@ function createRes(statusCode = 200): FakeResponse {
   return res;
 }
 
+/**
+ * Emulates the compare-and-set script against the mocked GET and SETEX, so
+ * the existing assertions on `setex` describe what the script would write.
+ */
+function mockSetIfVersionScript(): void {
+  vi.mocked(redis.eval).mockImplementation((async (
+    _script: string,
+    _numKeys: number,
+    versionKey: string,
+    cacheKey: string,
+    version: string,
+    ttl: string,
+    body: string,
+  ) => {
+    const current = await redis.get(versionKey);
+    if (current === null || current !== version) return 0;
+    await redis.setex(cacheKey, Number(ttl), body);
+    return 1;
+  }) as unknown as typeof redis.eval);
+}
+
 function mockCacheReads(options: {
   version?: string | (() => string);
   cached?: string | null;
@@ -70,6 +92,7 @@ describe('cacheMiddleware', () => {
     set.mockResolvedValue('OK');
     setex.mockResolvedValue('OK');
     mockCacheReads({ cached: null });
+    mockSetIfVersionScript();
   });
 
   it('does not cache non-GET requests', async () => {
@@ -152,6 +175,57 @@ describe('cacheMiddleware', () => {
     expect(setex).not.toHaveBeenCalled();
   });
 
+  it('does not store a response when invalidation lands between the version check and the write', async () => {
+    // One Redis keyspace: an INCR is injected right before the next write command.
+    let version = '1';
+    let invalidateBeforeWrite = false;
+    const stored = new Map<string, string>();
+    const bumpIfArmed = () => {
+      if (invalidateBeforeWrite) {
+        invalidateBeforeWrite = false;
+        version = String(Number(version) + 1);
+      }
+    };
+    get.mockImplementation(async (key) =>
+      String(key) === 'cachever:leagues' ? version : (stored.get(String(key)) ?? null),
+    );
+    setex.mockImplementation((async (key: string, _ttl: number, value: string) => {
+      bumpIfArmed();
+      stored.set(key, value);
+      return 'OK';
+    }) as unknown as typeof redis.setex);
+    vi.mocked(redis.eval).mockImplementation((async (
+      _script: string,
+      _numKeys: number,
+      _versionKey: string,
+      cacheKey: string,
+      expected: string,
+      _ttl: string,
+      body: string,
+    ) => {
+      bumpIfArmed();
+      if (version !== expected) return 0;
+      stored.set(cacheKey, body);
+      return 1;
+    }) as unknown as typeof redis.eval);
+    const res = createRes(200);
+
+    await cacheMiddleware(120, 'leagues')(
+      { method: 'GET', originalUrl: '/api/v1/leagues' } as Request,
+      res as unknown as Response,
+      vi.fn() as NextFunction,
+    );
+    invalidateBeforeWrite = true;
+    res.json({ success: true, data: ['stale'] });
+    await vi.waitFor(() => {
+      expect(invalidateBeforeWrite).toBe(false);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(version).toBe('2');
+    expect(stored.size).toBe(0);
+  });
+
   it('does not store error responses', async () => {
     const res = createRes(404);
 
@@ -197,25 +271,31 @@ describe('cacheMiddleware', () => {
 });
 
 describe('invalidateCache', () => {
-  const incr = vi.mocked(redis.incr);
+  const set = vi.mocked(redis.set);
   const keys = vi.mocked(redis.keys);
   const del = vi.mocked(redis.del);
 
   beforeEach(() => {
     vi.clearAllMocks();
-    incr.mockResolvedValue(2);
+    set.mockResolvedValue('OK');
   });
 
-  it('bumps the family version and never calls KEYS', async () => {
+  it('sets a fresh family version and never calls KEYS', async () => {
+    await invalidateCache('matches:*');
     await invalidateCache('matches:*');
 
-    expect(incr).toHaveBeenCalledWith('cachever:matches');
+    expect(set).toHaveBeenCalledTimes(2);
+    const [first, second] = set.mock.calls.map(([key, value]) => [key, value] as const);
+    expect(first?.[0]).toBe('cachever:matches');
+    expect(second?.[0]).toBe('cachever:matches');
+    expect(first?.[1]).toMatch(/^[0-9a-f]{16}$/);
+    expect(second?.[1]).not.toBe(first?.[1]);
     expect(keys).not.toHaveBeenCalled();
     expect(del).not.toHaveBeenCalled();
   });
 
   it('swallows Redis errors', async () => {
-    incr.mockRejectedValue(new Error('incr failed'));
+    set.mockRejectedValue(new Error('set failed'));
 
     await expect(invalidateCache('leagues:*')).resolves.toBeUndefined();
   });
@@ -241,6 +321,23 @@ describe('buildCacheKey', () => {
     expect(key).toBe('leagues:v3:/api/v1/leagues?limit=2&page=1');
   });
 
+  it('keeps numeric-looking text filters distinct in either order', () => {
+    const allowed = ['page', 'limit', 'name'];
+    const zeroPadded = buildCacheKey(
+      'teams',
+      { originalUrl: '/api/v1/teams?name=01' },
+      '1',
+      allowed,
+    );
+    const plain = buildCacheKey('teams', { originalUrl: '/api/v1/teams?name=1' }, '1', allowed);
+
+    expect(zeroPadded).toBe('teams:v1:/api/v1/teams?name=01');
+    expect(plain).toBe('teams:v1:/api/v1/teams?name=1');
+    expect(
+      buildCacheKey('teams', { originalUrl: '/api/v1/teams?page=01&name=007' }, '1', allowed),
+    ).toBe('teams:v1:/api/v1/teams?name=007&page=1');
+  });
+
   it('caps oversized keys with a digest', () => {
     const longValue = 'x'.repeat(MAX_CACHE_KEY_LENGTH);
     const key = buildCacheKey('leagues', { originalUrl: `/api/v1/leagues?q=${longValue}` }, '1');
@@ -264,12 +361,14 @@ describe('namespaceVersion and cacheFamily', () => {
     expect(cacheFamily('leagues')).toBe('leagues');
   });
 
-  it('creates version 1 when the family has no version yet', async () => {
+  it('creates a fresh version when the family has no version yet', async () => {
     get.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
     set.mockResolvedValue('OK');
 
-    await expect(namespaceVersion('matches:live')).resolves.toBe('1');
-    expect(set).toHaveBeenCalledWith('cachever:matches', '1', 'NX');
+    const version = await namespaceVersion('matches:live');
+
+    expect(version).toMatch(/^[0-9a-f]{16}$/);
+    expect(set).toHaveBeenCalledWith('cachever:matches', version, 'NX');
   });
 });
 
