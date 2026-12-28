@@ -37,6 +37,42 @@ const STATUS_MAP: Record<string, string> = {
   WO: 'FINISHED',
 };
 
+interface ProviderFixtureShape {
+  fixture?: { id?: unknown; date?: unknown; status?: { short?: unknown } | null } | null;
+  teams?: { home?: { id?: unknown } | null; away?: { id?: unknown } | null } | null;
+}
+
+/** Largest value of a PostgreSQL `integer`, the column type behind Prisma `Int`. */
+const MAX_INT4 = 2_147_483_647;
+
+/** True for an ID that fits the Prisma `Int` columns used for external IDs. */
+function isExternalId(value: unknown): value is number {
+  return Number.isInteger(value) && (value as number) >= 1 && (value as number) <= MAX_INT4;
+}
+
+/** Fixture ID for logs; never throws on a malformed provider item. */
+function fixtureIdOf(item: unknown): unknown {
+  return (item as ProviderFixtureShape | null | undefined)?.fixture?.id;
+}
+
+/** Why a provider fixture cannot be synced, or null when its shape is usable. */
+function invalidFixtureReason(item: unknown): string | null {
+  // Provider payloads are untrusted at runtime despite the declared type.
+  const raw = item as ProviderFixtureShape | null | undefined;
+  const fixture = raw?.fixture;
+  if (
+    !isExternalId(fixture?.id) ||
+    typeof fixture.date !== 'string' ||
+    typeof fixture.status?.short !== 'string'
+  ) {
+    return 'Skipping fixture — missing or invalid fixture metadata in provider response';
+  }
+  if (!isExternalId(raw?.teams?.home?.id) || !isExternalId(raw.teams.away?.id)) {
+    return 'Skipping fixture — missing or invalid home or away team in provider response';
+  }
+  return null;
+}
+
 /**
  * Match Sync Service.
  *
@@ -85,20 +121,43 @@ export const syncMatchesService = {
           season: seasonYear,
         });
 
+        // Validate each fixture here so one malformed item is skipped, not the whole league.
+        const fixtures: ApiFootballFixture[] = [];
         for (const item of response.response) {
+          const reason = invalidFixtureReason(item);
+          if (reason) {
+            logger.error({ fixtureId: fixtureIdOf(item) }, reason);
+            errors++;
+            continue;
+          }
+          fixtures.push(item);
+        }
+
+        const teamExternalIds = [
+          ...new Set(fixtures.flatMap((item) => [item.teams.home.id, item.teams.away.id])),
+        ];
+
+        const teams =
+          teamExternalIds.length === 0
+            ? []
+            : await prisma.team.findMany({
+                where: { externalId: { in: teamExternalIds } },
+                select: { id: true, externalId: true },
+              });
+
+        const teamIdByExternalId = new Map<number, string>();
+        for (const team of teams) {
+          if (team.externalId !== null) {
+            teamIdByExternalId.set(team.externalId, team.id);
+          }
+        }
+
+        for (const item of fixtures) {
           try {
-            // Resolve home and away teams by their externalId
-            const homeTeam = await prisma.team.findUnique({
-              where: { externalId: item.teams.home.id },
-              select: { id: true },
-            });
+            const homeTeamId = teamIdByExternalId.get(item.teams.home.id);
+            const awayTeamId = teamIdByExternalId.get(item.teams.away.id);
 
-            const awayTeam = await prisma.team.findUnique({
-              where: { externalId: item.teams.away.id },
-              select: { id: true },
-            });
-
-            if (!homeTeam || !awayTeam) {
+            if (!homeTeamId || !awayTeamId) {
               logger.warn(
                 {
                   fixtureId: item.fixture.id,
@@ -117,8 +176,8 @@ export const syncMatchesService = {
               create: {
                 externalId: item.fixture.id,
                 leagueId: league.id,
-                homeTeamId: homeTeam.id,
-                awayTeamId: awayTeam.id,
+                homeTeamId,
+                awayTeamId,
                 matchDate: new Date(item.fixture.date),
                 status,
                 homeScore: item.goals.home ?? 0,
@@ -134,7 +193,7 @@ export const syncMatchesService = {
 
             synced++;
           } catch (err) {
-            logger.error({ err, fixtureId: item.fixture.id }, 'Failed to sync fixture');
+            logger.error({ err, fixtureId: fixtureIdOf(item) }, 'Failed to sync fixture');
             errors++;
           }
         }
