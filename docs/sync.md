@@ -35,7 +35,8 @@ triggering requests.
 
 ## Errors and retries
 
-Leagues, teams and fixtures stop their per-league loop on a 403 or 429. Queue jobs run at
+Leagues, teams and fixtures stop their per-league loop on a 403 or 429. A fixture without a valid id, date,
+status or team ids is logged, counted as an error and skipped; the rest of the league still syncs. Queue jobs run at
 most three times (`attempts: 3`), with an exponential backoff that starts at 5 seconds. The live job has
 `attempts: 1` and waits for the next tick.
 

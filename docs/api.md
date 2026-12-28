@@ -58,8 +58,15 @@ configure an unmounted `express-rate-limit` limiter and do not change these limi
 | match detail | 60 s |
 | `/matches/live` | 30 s |
 
-Responses carry `X-Cache: HIT` or `MISS`. Only 2xx success bodies are stored. Writes through the API and the
-sync jobs drop the matching keys. If Redis fails, requests are served without the cache.
+Responses carry `X-Cache: HIT` or `MISS`. Only 2xx success bodies are stored. If Redis fails, requests are
+served without the cache.
+
+- **Keys.** A key holds the resource's version, the path and the sorted query, so parameter order does not
+  matter. Query names the route does not use are left out, and `page` and `limit` lose leading zeros.
+- **Invalidation.** Writes through the API and the sync jobs give the resource a new random version, so older
+  entries are no longer read.
+- **Refills.** A response is stored only if the version read before the query is still current. A Lua script
+  checks the version and writes in one Redis command, so a slow read cannot store a stale body.
 
 ## Real time
 

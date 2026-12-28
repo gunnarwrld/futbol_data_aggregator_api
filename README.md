@@ -37,8 +37,9 @@ as BullMQ jobs, and live score changes are pushed to subscribers over Socket.io.
   without a key, and 1,000 (standard) or 5,000 (premium) per key, or a custom limit set when the key is
   made. Proved by `tests/integration/authorization.test.ts`, `tests/unit/apiKey.service.test.ts` and
   `tests/unit/slidingWindowRateLimiter.test.ts`. → [API reference](docs/api.md)
-- **Redis response cache** on list and detail GETs (`X-Cache: HIT`/`MISS`), dropped on writes, and never
-  storing an error response. Proved by `tests/unit/cache.test.ts` and `tests/integration/leagues.test.ts`.
+- **Redis response cache** on list and detail GETs (`X-Cache: HIT`/`MISS`). Every write changes the resource's
+  cache version, so a slow read cannot put an old body back, and error responses are never stored. Proved by
+  `tests/unit/cache.test.ts` and `tests/integration/cacheStore.test.ts`. → [API reference](docs/api.md#cache)
 - **Survives a sleeping database.** Resource GET and HEAD requests retry once after 2 seconds when idle
   Postgres times out, then return `503 DATABASE_UNAVAILABLE` with `Retry-After: 5` instead of a 500.
   Proved by `tests/unit/catchAsync.test.ts` and `tests/unit/errorHandler.test.ts`.
@@ -114,13 +115,9 @@ npm run test:integration    # needs PostgreSQL and Redis
 npm run test:coverage       # both suites with coverage thresholds, as CI runs them
 ```
 
-There are 38 test files: 30 unit and 8 HTTP integration files that run against real PostgreSQL and Redis.
-Coverage thresholds are 90% lines and statements, 85% functions and 80% branches. The capture below is
-one local `test:coverage` run.
-
-<p align="center">
-  <img src="docs/img/tests.png" alt="Terminal: npm run test:coverage reports 38 test files and 182 tests passed, with 93.77% statements, 89.47% branches, 93.56% functions and 94.26% lines covered" width="720" />
-</p>
+There are 40 test files: 30 unit and 10 integration files that run against real PostgreSQL and Redis.
+Coverage thresholds are 90% lines and statements, 85% functions and 80% branches. The CI run of commit
+`d2c9c57` passed 199 tests with 94.12% statements, 89.36% branches, 94.08% functions and 94.65% lines covered.
 
 [`ci.yml`](.github/workflows/ci.yml) runs on pushes to `main` and on pull requests: lint, typecheck and
 `test:coverage` against PostgreSQL 16 and Redis 7 service containers, plus a Docker image build.
