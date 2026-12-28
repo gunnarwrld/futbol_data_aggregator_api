@@ -85,10 +85,14 @@ describe('matches API', () => {
 
     const detail = await request(app).get(`/api/v1/matches/${included.id}`);
     expect(detail.status).toBe(200);
+    expect(detail.headers['x-cache']).toBe('MISS');
     expect(detail.body.data.league.id).toBe(league.id);
     expect(detail.body.data.events.map((event: { minute: number }) => event.minute)).toEqual([
       10, 40,
     ]);
+
+    const cachedDetail = await request(app).get(`/api/v1/matches/${included.id}`);
+    expect(cachedDetail.headers['x-cache']).toBe('HIT');
   });
 
   it('creates and updates a match through the HTTP API', async () => {
@@ -113,6 +117,19 @@ describe('matches API', () => {
     });
     expect(updated.status).toBe(200);
     expect(updated.body.data).toEqual(expect.objectContaining({ status: 'LIVE', homeScore: 1 }));
+
+    const cachedBeforeWrite = await request(app).get(`/api/v1/matches/${id}`);
+    expect(cachedBeforeWrite.headers['x-cache']).toBe('MISS');
+    expect((await request(app).get(`/api/v1/matches/${id}`)).headers['x-cache']).toBe('HIT');
+
+    const afterWrite = await request(app).put(`/api/v1/matches/${id}`).set(auth).send({
+      homeScore: 2,
+    });
+    expect(afterWrite.status).toBe(200);
+
+    const fresh = await request(app).get(`/api/v1/matches/${id}`);
+    expect(fresh.headers['x-cache']).toBe('MISS');
+    expect(fresh.body.data.homeScore).toBe(2);
 
     expect((await request(app).delete(`/api/v1/matches/${id}`).set(auth)).status).toBe(204);
   });
