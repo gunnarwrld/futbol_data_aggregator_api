@@ -8,7 +8,7 @@ datasource db {
 
 model League {
   id         String   @id @default(uuid())
-  externalId Int?     @unique // Used for API-Football syncing
+  externalId Int?     @unique // football-data.org id, used by the sync jobs
   name       String   // e.g., "Primeira Liga"
   country    String   // e.g., "Portugal"
   season     String   // e.g., "2025/2026"
@@ -19,7 +19,7 @@ model League {
 
 model Team {
   id          String       @id @default(uuid())
-  externalId  Int?         @unique // Used for API-Football syncing
+  externalId  Int?         @unique // football-data.org id, used by the sync jobs
   name        String       // e.g., "FC Porto"
   shortName   String       // e.g., "POR"
   stadium     String       // e.g., "Estádio do Dragão"
@@ -33,7 +33,7 @@ model Team {
 
 model Player {
   id           String       @id @default(uuid())
-  externalId   Int?         @unique // Used for API-Football syncing
+  externalId   Int?         @unique // football-data.org id, used by the sync jobs
   teamId       String
   name         String
   position     String       // e.g., "Forward", "Midfielder"
@@ -48,7 +48,7 @@ model Player {
 
 model Match {
   id          String       @id @default(uuid())
-  externalId  Int?         @unique // Used for API-Football syncing
+  externalId  Int?         @unique // football-data.org id, used by the sync jobs
   leagueId    String
   homeTeamId  String
   awayTeamId  String
@@ -86,6 +86,15 @@ model MatchEvent {
   @@index([matchId])
   @@index([playerId])
   @@index([teamId])
+}
+
+model SyncStatus {
+  job           String    @id // 'leagues', 'teams', 'matches' or 'live-matches'
+  lastAttemptAt DateTime
+  lastSuccessAt DateTime? // Kept when a later attempt fails
+  lastError     String? // Failure code of the last attempt, null after a success
+  synced        Int
+  errors        Int
 }
 
 model ApiKey {

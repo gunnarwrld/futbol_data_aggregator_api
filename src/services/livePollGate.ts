@@ -1,10 +1,10 @@
 /**
- * In-process gate for the live fixtures poll.
+ * In-process gate for the live match poll.
  *
- * The BullMQ scheduler still ticks every 60 seconds so a match that is
- * actually in progress can be refreshed quickly. This gate skips the
- * API-Football call — and, once a backoff is set, the database check —
- * when there is nothing to watch or the upstream API is refusing requests.
+ * The BullMQ scheduler ticks every 5 minutes, so a match in progress is
+ * refreshed at that pace. While a backoff is open, this gate skips the
+ * football-data.org request and the database check: there is nothing to
+ * watch, or the provider is refusing requests.
  */
 
 /** How long a watched kickoff stays eligible after its scheduled start. */
@@ -14,7 +14,7 @@ export const LIVE_KICKOFF_LOOKBACK_MS = 3 * 60 * 60 * 1000;
 export const LIVE_KICKOFF_LOOKAHEAD_MS = 15 * 60 * 1000;
 
 /**
- * After an empty live response, or when no stored match is in the window.
+ * After an answer with no live match, or when no stored match is in the window.
  * Keeps an idle database asleep between checks.
  */
 export const LIVE_IDLE_BACKOFF_MS = 10 * 60 * 1000;
@@ -25,7 +25,7 @@ export const LIVE_IDLE_BACKOFF_MS = 10 * 60 * 1000;
  */
 export const LIVE_EMPTY_CATALOG_BACKOFF_MS = 30 * 60 * 1000;
 
-/** HTTP 403 / 429 from API-Football. Do not spend another request every minute. */
+/** football-data.org refused the request. Asking again soon would get the same answer. */
 export const LIVE_UPSTREAM_BACKOFF_MS = 60 * 60 * 1000;
 
 let nextAttemptAt = 0;

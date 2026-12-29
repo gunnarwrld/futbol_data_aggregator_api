@@ -54,7 +54,8 @@ export const matchRepository = {
   async findLiveMatches(): Promise<Match[]> {
     return prisma.match.findMany({
       where: {
-        status: { in: ['LIVE', 'IN_PLAY', 'PAUSED'] }, // Adjust based on API-Football statuses
+        // The sync stores LIVE. The other two can only come from a manual create or update.
+        status: { in: ['LIVE', 'IN_PLAY', 'PAUSED'] },
       },
       orderBy: { matchDate: 'desc' },
       include: {

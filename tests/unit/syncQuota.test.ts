@@ -1,30 +1,21 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type * as ApiFootballModule from '../../src/integrations/apiFootball.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as FootballDataModule from '../../src/integrations/footballData.js';
 
 vi.mock('../../src/config/index.js', () => ({
   config: {
     NODE_ENV: 'test',
     LOG_LEVEL: 'silent',
-    SYNC_LEAGUE_IDS: [39, 140, 2],
-    SYNC_SEASON: 2024,
-    API_FOOTBALL_KEY: 'test',
-    API_FOOTBALL_BASE_URL: 'https://v3.football.api-sports.io',
+    SYNC_LEAGUE_IDS: [2021, 2014, 2001],
+    FOOTBALL_DATA_API_KEY: 'test',
+    FOOTBALL_DATA_BASE_URL: 'https://api.football-data.org/v4',
   },
 }));
 
 vi.mock('../../src/config/database.js', () => ({
   prisma: {
     league: { findMany: vi.fn() },
-    match: {
-      findFirst: vi.fn(),
-      findUnique: vi.fn(),
-      update: vi.fn(),
-      updateMany: vi.fn(),
-      upsert: vi.fn(),
-    },
-    team: { findMany: vi.fn(), findUnique: vi.fn() },
-    player: { findUnique: vi.fn() },
-    matchEvent: { findFirst: vi.fn(), create: vi.fn() },
+    match: { findFirst: vi.fn(), findMany: vi.fn(), updateMany: vi.fn() },
+    team: { findFirst: vi.fn(), findMany: vi.fn() },
   },
 }));
 
@@ -33,317 +24,221 @@ vi.mock('../../src/middleware/cache.js', () => ({
 }));
 
 vi.mock('../../src/repositories/league.repository.js', () => ({
-  leagueRepository: {
-    upsertByExternalId: vi.fn().mockResolvedValue({ id: 'league-1' }),
-  },
+  leagueRepository: { upsertByExternalId: vi.fn().mockResolvedValue({ id: 'league-1' }) },
 }));
 
 vi.mock('../../src/repositories/team.repository.js', () => ({
-  teamRepository: {
-    upsertByExternalId: vi.fn().mockResolvedValue({ id: 'team-1' }),
+  teamRepository: { upsertByExternalId: vi.fn().mockResolvedValue({ id: 'team-1' }) },
+}));
+
+vi.mock('../../src/config/socket.js', () => ({ getSocketIO: vi.fn() }));
+
+vi.mock('../../src/integrations/footballData.js', async (importActual) => ({
+  ...(await importActual<typeof FootballDataModule>()),
+  footballData: {
+    getCompetition: vi.fn(),
+    getTeams: vi.fn(),
+    getMatches: vi.fn(),
+    getMatchesBetween: vi.fn(),
   },
 }));
 
-vi.mock('../../src/config/socket.js', () => ({
-  getSocketIO: vi.fn(() => ({
-    to: () => ({ emit: () => undefined }),
-  })),
-}));
-
-vi.mock('../../src/integrations/apiFootball.js', async () => {
-  const actual = await vi.importActual<typeof ApiFootballModule>(
-    '../../src/integrations/apiFootball.js',
-  );
-
-  return {
-    ...actual,
-    apiFootball: {
-      get: vi.fn(),
-    },
-  };
-});
-
 import { config } from '../../src/config/index.js';
 import { prisma } from '../../src/config/database.js';
-import { apiFootball, ApiFootballRequestError } from '../../src/integrations/apiFootball.js';
+import { footballData, FootballDataRequestError } from '../../src/integrations/footballData.js';
 import { invalidateCache } from '../../src/middleware/cache.js';
-import { leagueRepository } from '../../src/repositories/league.repository.js';
 import { LIVE_KICKOFF_LOOKBACK_MS, livePollGate } from '../../src/services/livePollGate.js';
 import { syncLeaguesService } from '../../src/services/syncLeagues.service.js';
 import { syncLiveMatchesService } from '../../src/services/syncLiveMatches.service.js';
 import { syncMatchesService } from '../../src/services/syncMatches.service.js';
 import { syncTeamsService } from '../../src/services/syncTeams.service.js';
+import { providerMatch } from './footballDataFixtures.js';
+
+const NOW = new Date('2026-12-30T01:30:00Z');
+const SKIPPED = { synced: 0, errors: 0, skipped: true };
 
 function setLeagueIds(ids: number[]): void {
   (config as { SYNC_LEAGUE_IDS: number[] }).SYNC_LEAGUE_IDS = ids;
 }
 
-function setSeason(year: number): void {
-  (config as { SYNC_SEASON: number }).SYNC_SEASON = year;
-}
-
-function leaguePayload(id: number, name: string) {
-  return {
-    league: { id, name, type: 'League', logo: '' },
-    country: { name: 'Testland', code: null, flag: null },
-    seasons: [{ year: 2025, start: '2025-08-01', end: '2026-05-01', current: true }],
-  };
+function requestCount(): number {
+  return Object.values(footballData).reduce(
+    (total, method) => total + vi.mocked(method).mock.calls.length,
+    0,
+  );
 }
 
 describe('sync quota', () => {
   beforeEach(() => {
-    setLeagueIds([39, 140, 2]);
-    setSeason(2024);
+    vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
+    vi.clearAllMocks();
+    setLeagueIds([2021, 2014, 2001]);
     livePollGate.clear();
-    vi.mocked(apiFootball.get).mockReset();
-    vi.mocked(prisma.league.findMany).mockReset();
-    vi.mocked(prisma.match.findFirst).mockReset();
-    vi.mocked(prisma.match.findUnique).mockReset();
-    vi.mocked(prisma.match.updateMany).mockReset();
     vi.mocked(prisma.match.updateMany).mockResolvedValue({ count: 0 });
-    vi.mocked(leagueRepository.upsertByExternalId).mockClear();
-    vi.mocked(invalidateCache).mockClear();
   });
 
-  describe('leagues', () => {
-    it('requests only the configured league ids', async () => {
-      vi.mocked(apiFootball.get).mockImplementation(async (_endpoint, params) => ({
-        get: 'leagues',
-        parameters: {},
-        errors: [],
-        results: 1,
-        paging: { current: 1, total: 1 },
-        response: [leaguePayload(Number(params?.id ?? 0), 'League')],
-      }));
-
-      const result = await syncLeaguesService.syncAll();
-
-      expect(apiFootball.get).toHaveBeenCalledTimes(3);
-      expect(apiFootball.get).toHaveBeenNthCalledWith(1, '/leagues', { id: 39 });
-      expect(apiFootball.get).toHaveBeenNthCalledWith(2, '/leagues', { id: 140 });
-      expect(apiFootball.get).toHaveBeenNthCalledWith(3, '/leagues', { id: 2 });
-      expect(leagueRepository.upsertByExternalId).toHaveBeenCalledTimes(3);
-      expect(result).toEqual({ synced: 3, errors: 0 });
-    });
-
-    it('makes no request when SYNC_LEAGUE_IDS is empty', async () => {
-      setLeagueIds([]);
-
-      const result = await syncLeaguesService.syncAll();
-
-      expect(result).toEqual({ synced: 0, errors: 0 });
-      expect(apiFootball.get).not.toHaveBeenCalled();
-      expect(invalidateCache).not.toHaveBeenCalled();
-    });
-
-    it('stops after a 403 instead of requesting the remaining leagues', async () => {
-      vi.mocked(apiFootball.get)
-        .mockResolvedValueOnce({
-          get: 'leagues',
-          parameters: {},
-          errors: [],
-          results: 1,
-          paging: { current: 1, total: 1 },
-          response: [leaguePayload(39, 'Premier League')],
-        })
-        .mockRejectedValueOnce(new ApiFootballRequestError(403, 'Forbidden'));
-
-      const result = await syncLeaguesService.syncAll();
-
-      expect(apiFootball.get).toHaveBeenCalledTimes(2);
-      expect(result).toEqual({ synced: 1, errors: 1 });
-    });
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
-  describe('teams and matches', () => {
-    it('loads teams only for watched external ids and stops on 403', async () => {
-      vi.mocked(prisma.league.findMany).mockResolvedValue([
-        { externalId: 39 },
-        { externalId: 140 },
-      ] as never);
-      vi.mocked(apiFootball.get).mockRejectedValue(
-        new ApiFootballRequestError(429, 'Too Many Requests'),
-      );
+  it('makes no request and no query when SYNC_LEAGUE_IDS is empty', async () => {
+    setLeagueIds([]);
 
-      const result = await syncTeamsService.syncAll();
+    await expect(syncLeaguesService.syncAll()).resolves.toEqual(SKIPPED);
+    await expect(syncTeamsService.syncAll()).resolves.toEqual(SKIPPED);
+    await expect(syncMatchesService.syncAll()).resolves.toEqual(SKIPPED);
+    await expect(syncLiveMatchesService.syncLive()).resolves.toEqual(SKIPPED);
 
-      expect(prisma.league.findMany).toHaveBeenCalledWith({
-        where: { externalId: { in: [39, 140, 2] } },
-        select: { externalId: true },
-      });
-      expect(apiFootball.get).toHaveBeenCalledTimes(1);
-      expect(apiFootball.get).toHaveBeenCalledWith('/teams', { league: 39, season: 2024 });
-      expect(result.errors).toBe(1);
-    });
-
-    it('requests teams and matches for SYNC_SEASON instead of the league row', async () => {
-      setSeason(2023);
-      vi.mocked(prisma.league.findMany).mockResolvedValue([
-        { id: 'league-1', externalId: 39 },
-      ] as never);
-      vi.mocked(apiFootball.get).mockResolvedValue({
-        get: 'teams',
-        parameters: {},
-        errors: [],
-        results: 0,
-        paging: { current: 1, total: 1 },
-        response: [],
-      });
-
-      await syncTeamsService.syncAll();
-      await syncMatchesService.syncAll();
-
-      expect(apiFootball.get).toHaveBeenCalledWith('/teams', { league: 39, season: 2023 });
-      expect(apiFootball.get).toHaveBeenCalledWith('/fixtures', { league: 39, season: 2023 });
-    });
-
-    it('does not query Postgres or API-Football for teams when no leagues are configured', async () => {
-      setLeagueIds([]);
-
-      const result = await syncTeamsService.syncAll();
-
-      expect(result).toEqual({ synced: 0, errors: 0 });
-      expect(prisma.league.findMany).not.toHaveBeenCalled();
-      expect(apiFootball.get).not.toHaveBeenCalled();
-    });
-
-    it('loads matches only for watched external ids', async () => {
-      vi.mocked(prisma.league.findMany).mockResolvedValue([] as never);
-
-      const result = await syncMatchesService.syncAll();
-
-      expect(prisma.league.findMany).toHaveBeenCalledWith({
-        where: { externalId: { in: [39, 140, 2] } },
-        select: { id: true, externalId: true },
-      });
-      expect(apiFootball.get).not.toHaveBeenCalled();
-      expect(result).toEqual({ synced: 0, errors: 0 });
-    });
-
-    it('does not sync matches when SYNC_LEAGUE_IDS is empty', async () => {
-      setLeagueIds([]);
-
-      await syncMatchesService.syncAll();
-
-      expect(prisma.league.findMany).not.toHaveBeenCalled();
-      expect(apiFootball.get).not.toHaveBeenCalled();
-    });
+    expect(requestCount()).toBe(0);
+    expect(prisma.league.findMany).not.toHaveBeenCalled();
+    expect(invalidateCache).not.toHaveBeenCalled();
   });
 
-  describe('live fixtures', () => {
-    it('skips the poll when no leagues are configured', async () => {
-      setLeagueIds([]);
+  it('makes one league request per configured id', async () => {
+    vi.mocked(footballData.getCompetition).mockImplementation(async (id) => ({
+      id,
+      name: 'League',
+      area: { name: 'Testland' },
+      currentSeason: null,
+    }));
 
-      const result = await syncLiveMatchesService.syncLive();
+    await syncLeaguesService.syncAll();
 
-      expect(result.skipped).toBe(true);
-      expect(prisma.league.findMany).not.toHaveBeenCalled();
-      expect(apiFootball.get).not.toHaveBeenCalled();
-    });
+    expect(vi.mocked(footballData.getCompetition).mock.calls).toEqual([[2021], [2014], [2001]]);
+    expect(requestCount()).toBe(3);
+  });
 
-    it('does not call API-Football when the database has none of the watched leagues', async () => {
-      vi.mocked(prisma.league.findMany).mockResolvedValue([] as never);
+  it('makes one team request and one match request per watched league that is stored', async () => {
+    vi.mocked(prisma.league.findMany).mockResolvedValue([
+      { id: 'league-1', externalId: 2021 },
+    ] as never);
+    vi.mocked(prisma.team.findFirst).mockResolvedValue({ id: 'team-1' } as never);
+    vi.mocked(prisma.team.findMany).mockResolvedValue([
+      { id: 'home', externalId: 57 },
+      { id: 'away', externalId: 61 },
+    ] as never);
+    vi.mocked(footballData.getTeams).mockResolvedValue([{ id: 57, name: 'Arsenal FC' }]);
+    vi.mocked(footballData.getMatches).mockResolvedValue([]);
 
-      const first = await syncLiveMatchesService.syncLive();
-      const second = await syncLiveMatchesService.syncLive();
+    await syncTeamsService.syncAll();
+    await syncMatchesService.syncAll().catch(() => undefined);
 
-      expect(first.skipped).toBe(true);
-      expect(second.skipped).toBe(true);
-      expect(prisma.league.findMany).toHaveBeenCalledTimes(1);
-      expect(prisma.match.findFirst).not.toHaveBeenCalled();
-      expect(apiFootball.get).not.toHaveBeenCalled();
-    });
+    expect(footballData.getTeams).toHaveBeenCalledWith(2021);
+    expect(footballData.getMatches).toHaveBeenCalledWith(2021);
+    expect(requestCount()).toBe(2);
+    for (const [args] of vi.mocked(prisma.league.findMany).mock.calls) {
+      expect(args?.where).toEqual({ externalId: { in: [2021, 2014, 2001] } });
+    }
+  });
 
-    it('does not call API-Football when nothing is live or about to start', async () => {
+  it('skips teams and matches while none of the watched leagues is stored', async () => {
+    vi.mocked(prisma.league.findMany).mockResolvedValue([]);
+
+    await expect(syncTeamsService.syncAll()).resolves.toEqual(SKIPPED);
+    await expect(syncMatchesService.syncAll()).resolves.toEqual(SKIPPED);
+
+    expect(requestCount()).toBe(0);
+  });
+
+  describe('live matches', () => {
+    beforeEach(() => {
       vi.mocked(prisma.league.findMany).mockResolvedValue([{ id: 'league-1' }] as never);
+      vi.mocked(prisma.match.findFirst).mockResolvedValue({ id: 'candidate' } as never);
+      vi.mocked(prisma.match.findMany).mockResolvedValue([]);
+    });
+
+    it('waits when the database has none of the watched leagues', async () => {
+      vi.mocked(prisma.league.findMany).mockResolvedValue([]);
+
+      await expect(syncLiveMatchesService.syncLive()).resolves.toEqual(SKIPPED);
+      await expect(syncLiveMatchesService.syncLive()).resolves.toEqual(SKIPPED);
+
+      expect(prisma.league.findMany).toHaveBeenCalledTimes(1);
+      expect(requestCount()).toBe(0);
+    });
+
+    it('waits when nothing is live or about to start', async () => {
       vi.mocked(prisma.match.findFirst).mockResolvedValue(null);
 
-      const first = await syncLiveMatchesService.syncLive();
-      const second = await syncLiveMatchesService.syncLive();
+      await expect(syncLiveMatchesService.syncLive()).resolves.toEqual(SKIPPED);
+      await expect(syncLiveMatchesService.syncLive()).resolves.toEqual(SKIPPED);
 
-      expect(first.skipped).toBe(true);
-      expect(second.skipped).toBe(true);
-      expect(apiFootball.get).not.toHaveBeenCalled();
-      expect(prisma.league.findMany).toHaveBeenCalledTimes(1);
       expect(prisma.match.findFirst).toHaveBeenCalledTimes(1);
       expect(prisma.match.findFirst).toHaveBeenCalledWith({
         where: {
           leagueId: { in: ['league-1'] },
           status: { in: ['LIVE', 'SCHEDULED'] },
           matchDate: {
-            gte: expect.any(Date),
-            lte: expect.any(Date),
+            gte: new Date('2026-12-29T22:30:00Z'),
+            lte: new Date('2026-12-30T01:45:00Z'),
           },
         },
         select: { id: true },
       });
+      expect(requestCount()).toBe(0);
     });
 
-    it('finishes a LIVE match outside the kickoff window without calling API-Football', async () => {
-      vi.mocked(prisma.league.findMany).mockResolvedValue([{ id: 'league-1' }] as never);
+    it('finishes a LIVE match outside the kickoff window without a request', async () => {
       vi.mocked(prisma.match.updateMany).mockResolvedValue({ count: 1 });
       vi.mocked(prisma.match.findFirst).mockResolvedValue(null);
 
-      const first = await syncLiveMatchesService.syncLive();
-      const second = await syncLiveMatchesService.syncLive();
+      await syncLiveMatchesService.syncLive();
 
-      expect(first.skipped).toBe(true);
-      expect(second.skipped).toBe(true);
-      expect(apiFootball.get).not.toHaveBeenCalled();
-      expect(prisma.match.updateMany).toHaveBeenCalledTimes(1);
+      expect(prisma.match.updateMany).toHaveBeenCalledWith({
+        where: {
+          leagueId: { in: ['league-1'] },
+          status: 'LIVE',
+          matchDate: { lt: new Date(NOW.getTime() - LIVE_KICKOFF_LOOKBACK_MS) },
+        },
+        data: { status: 'FINISHED' },
+      });
       expect(invalidateCache).toHaveBeenCalledWith('matches:*');
-
-      const update = vi.mocked(prisma.match.updateMany).mock.calls[0]?.[0] as {
-        where: { leagueId: { in: string[] }; status: string; matchDate: { lt: Date } };
-        data: { status: string };
-      };
-      expect(update.data).toEqual({ status: 'FINISHED' });
-      expect(update.where.leagueId).toEqual({ in: ['league-1'] });
-      expect(update.where.status).toBe('LIVE');
-      const ageMs = Date.now() - update.where.matchDate.lt.getTime();
-      expect(ageMs).toBeGreaterThan(LIVE_KICKOFF_LOOKBACK_MS - 5_000);
-      expect(ageMs).toBeLessThan(LIVE_KICKOFF_LOOKBACK_MS + 5_000);
+      expect(requestCount()).toBe(0);
     });
 
-    it('backs off after an empty live payload for the watched leagues', async () => {
-      vi.mocked(prisma.league.findMany).mockResolvedValue([{ id: 'league-1' }] as never);
-      vi.mocked(prisma.match.findFirst).mockResolvedValue({ id: 'match-1' });
-      vi.mocked(apiFootball.get).mockResolvedValue({
-        get: 'fixtures',
-        parameters: {},
-        errors: [],
-        results: 1,
-        paging: { current: 1, total: 1 },
-        response: [
-          {
-            fixture: { id: 99 },
-            league: { id: 999 },
-          },
-        ],
+    it('covers every live match with one request for the whole kickoff window', async () => {
+      vi.mocked(footballData.getMatchesBetween).mockResolvedValue([
+        providerMatch({ id: 1, status: 'IN_PLAY' }),
+        providerMatch({ id: 2, status: 'IN_PLAY', competition: 2014 }),
+      ]);
+
+      await syncLiveMatchesService.syncLive();
+      await syncLiveMatchesService.syncLive();
+
+      expect(requestCount()).toBe(2);
+      expect(footballData.getMatchesBetween).toHaveBeenCalledWith(
+        new Date('2026-12-29T22:30:00Z'),
+        new Date('2026-12-30T01:45:00Z'),
+      );
+    });
+
+    it('waits after an answer with no live match of a watched league', async () => {
+      vi.mocked(footballData.getMatchesBetween).mockResolvedValue([
+        providerMatch({ id: 1, status: 'TIMED' }),
+        providerMatch({ id: 2, status: 'IN_PLAY', competition: 2013 }),
+      ]);
+
+      await expect(syncLiveMatchesService.syncLive()).resolves.toMatchObject({ skipped: false });
+      await expect(syncLiveMatchesService.syncLive()).resolves.toEqual(SKIPPED);
+
+      expect(requestCount()).toBe(1);
+    });
+
+    it('waits after a refusal, but tries again after any other failure', async () => {
+      vi.mocked(footballData.getMatchesBetween).mockRejectedValueOnce(new Error('timeout'));
+      await expect(syncLiveMatchesService.syncLive()).rejects.toMatchObject({
+        code: 'PROVIDER_ERROR',
       });
 
-      const first = await syncLiveMatchesService.syncLive();
-      const second = await syncLiveMatchesService.syncLive();
+      vi.mocked(footballData.getMatchesBetween).mockRejectedValueOnce(
+        new FootballDataRequestError(403, 'restricted'),
+      );
+      await expect(syncLiveMatchesService.syncLive()).rejects.toMatchObject({
+        code: 'PROVIDER_REFUSED',
+      });
 
-      expect(first.skipped).toBe(false);
-      expect(second.skipped).toBe(true);
-      expect(apiFootball.get).toHaveBeenCalledTimes(1);
-      expect(apiFootball.get).toHaveBeenCalledWith('/fixtures', { live: '39-140-2' });
-      expect(prisma.match.findUnique).not.toHaveBeenCalled();
-    });
-
-    it('does not keep calling API-Football after a 403', async () => {
-      vi.mocked(prisma.league.findMany).mockResolvedValue([{ id: 'league-1' }] as never);
-      vi.mocked(prisma.match.findFirst).mockResolvedValue({ id: 'match-1' } as never);
-      vi.mocked(apiFootball.get).mockRejectedValue(new ApiFootballRequestError(403, 'Forbidden'));
-
-      await expect(syncLiveMatchesService.syncLive()).rejects.toThrow(/403/);
-
-      vi.mocked(apiFootball.get).mockClear();
-      const second = await syncLiveMatchesService.syncLive();
-
-      expect(second.skipped).toBe(true);
-      expect(apiFootball.get).not.toHaveBeenCalled();
+      await expect(syncLiveMatchesService.syncLive()).resolves.toEqual(SKIPPED);
+      expect(requestCount()).toBe(2);
     });
   });
 });

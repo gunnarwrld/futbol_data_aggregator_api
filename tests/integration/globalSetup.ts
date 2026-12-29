@@ -10,7 +10,7 @@ export default async function setup(): Promise<void> {
   const databaseUrl =
     process.env.DATABASE_URL ?? 'postgresql://futbol:futbol@localhost:5432/futbol_data_test';
   process.env.DATABASE_URL = databaseUrl;
-  process.env.API_FOOTBALL_KEY ??= 'test_api_key';
+  process.env.FOOTBALL_DATA_API_KEY ??= 'test_api_key';
 
   const url = new URL(databaseUrl);
   const database = decodeURIComponent(url.pathname.replace(/^\//, ''));

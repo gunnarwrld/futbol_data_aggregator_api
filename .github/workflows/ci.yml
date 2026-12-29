@@ -43,8 +43,8 @@ jobs:
       NODE_ENV: test
       DATABASE_URL: postgresql://futbol:futbol@localhost:5432/futbol_data_test
       REDIS_URL: redis://127.0.0.1:6379/1
-      API_FOOTBALL_KEY: test_api_key
-      API_FOOTBALL_BASE_URL: https://v3.football.api-sports.io
+      FOOTBALL_DATA_API_KEY: test_api_key
+      FOOTBALL_DATA_BASE_URL: https://api.football-data.org/v4
       LOG_LEVEL: error
     steps:
       - name: Checkout

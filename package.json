@@ -1,7 +1,7 @@
 {
   "name": "futbol-data-aggregator-api",
   "version": "0.1.0",
-  "description": "High-Performance Soccer Data Aggregator & REST API — pulls live and historical data from API-Football, normalizes it into PostgreSQL via Prisma, and serves it through optimized, rate-limited, cached Express endpoints.",
+  "description": "High-Performance Soccer Data Aggregator & REST API: pulls league, team and match data from football-data.org, normalizes it into PostgreSQL via Prisma, and serves it through optimized, rate-limited, cached Express endpoints.",
   "type": "module",
   "main": "dist/server.js",
   "engines": {
@@ -41,7 +41,7 @@
     "postgresql",
     "redis",
     "data-aggregator",
-    "api-football",
+    "football-data-org",
     "caching",
     "rate-limiting"
   ],

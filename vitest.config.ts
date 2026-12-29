@@ -5,7 +5,7 @@ const databaseUrl =
 const redisUrl = process.env.REDIS_URL ?? 'redis://127.0.0.1:6379/1';
 
 /**
- * Unit tests mock Postgres, Redis, and API-Football.
+ * Unit tests mock Postgres, Redis, and football-data.org.
  * Integration tests use the URLs above (Compose locally, service containers in CI).
  */
 export default defineConfig({
@@ -16,9 +16,9 @@ export default defineConfig({
       PORT: '3000',
       DATABASE_URL: databaseUrl,
       REDIS_URL: redisUrl,
-      API_FOOTBALL_KEY: process.env.API_FOOTBALL_KEY ?? 'test_api_key',
-      API_FOOTBALL_BASE_URL:
-        process.env.API_FOOTBALL_BASE_URL ?? 'https://v3.football.api-sports.io',
+      FOOTBALL_DATA_API_KEY: process.env.FOOTBALL_DATA_API_KEY ?? 'test_api_key',
+      FOOTBALL_DATA_BASE_URL:
+        process.env.FOOTBALL_DATA_BASE_URL ?? 'https://api.football-data.org/v4',
       LOG_LEVEL: 'error',
     },
     coverage: {

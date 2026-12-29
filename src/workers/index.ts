@@ -1,4 +1,6 @@
 import { createWorker } from '../config/queue.js';
+import { runSyncJob } from '../services/syncJob.js';
+import { enqueueFirstSync } from '../services/firstSync.js';
 import { syncLeaguesService } from '../services/syncLeagues.service.js';
 import { syncTeamsService } from '../services/syncTeams.service.js';
 import { syncMatchesService } from '../services/syncMatches.service.js';
@@ -31,23 +33,24 @@ const workers: Worker[] = [];
  * │ sync-leagues       │ 24 hours     │ Leagues rarely change mid-season      │
  * │ sync-teams         │ 24 hours     │ Rosters are mostly static             │
  * │ sync-matches       │ 6 hours      │ Catches newly scheduled fixtures      │
- * │ sync-live-matches  │ 60 seconds   │ Near real-time scores. The service    │
- * │                    │              │ skips API-Football when no leagues    │
- * │                    │              │ are configured, nothing is live, or   │
- * │                    │              │ a 403/429 backoff is open.            │
+ * │ sync-live-matches  │ 5 minutes    │ Follows a match around kickoff. The   │
+ * │                    │              │ provider delays scores, and no        │
+ * │                    │              │ request is made when no leagues are   │
+ * │                    │              │ configured, nothing is live, or a     │
+ * │                    │              │ backoff is open.                      │
  *
  * BullMQ Distributed Lock Guarantee:
  * ──────────────────────────────────
  * Even if 10 servers are running this code, BullMQ uses Redis
  * to ensure each repeatable job runs EXACTLY ONCE per interval.
- * No duplicate API-Football calls. No database collisions.
+ * No duplicate football-data.org calls. No database collisions.
  */
 export async function initializeWorkers(): Promise<void> {
   logger.info('Initializing BullMQ workers...');
 
   /* ── League Sync Worker ──────────────────────────────── */
   const leagueWorker = createWorker('sync-leagues', async () => {
-    await syncLeaguesService.syncAll();
+    await runSyncJob('leagues', () => syncLeaguesService.syncAll());
   });
   workers.push(leagueWorker);
 
@@ -62,7 +65,7 @@ export async function initializeWorkers(): Promise<void> {
 
   /* ── Team Sync Worker ────────────────────────────────── */
   const teamWorker = createWorker('sync-teams', async () => {
-    await syncTeamsService.syncAll();
+    await runSyncJob('teams', () => syncTeamsService.syncAll());
   });
   workers.push(teamWorker);
 
@@ -77,7 +80,7 @@ export async function initializeWorkers(): Promise<void> {
 
   /* ── Match Sync Worker ───────────────────────────────── */
   const matchWorker = createWorker('sync-matches', async () => {
-    await syncMatchesService.syncAll();
+    await runSyncJob('matches', () => syncMatchesService.syncAll());
   });
   workers.push(matchWorker);
 
@@ -92,18 +95,31 @@ export async function initializeWorkers(): Promise<void> {
 
   /* ── Live Match Sync Worker ──────────────────────────── */
   const liveMatchWorker = createWorker('sync-live-matches', async () => {
-    await syncLiveMatchesService.syncLive();
+    await runSyncJob('live-matches', () => syncLiveMatchesService.syncLive());
   });
   workers.push(liveMatchWorker);
 
   await syncLiveMatchesQueue.upsertJobScheduler(
     'sync-live-matches-repeat',
-    { every: 60_000 }, // Every 60 seconds
+    { every: 5 * 60 * 1000 }, // Every 5 minutes
     {
       name: 'sync-live-matches',
       opts: { attempts: 1 }, // Don't retry live — next interval will handle it
     },
   );
+
+  /* ── First Sync ──────────────────────────────────────── */
+  // The schedules above still run if this fails, so it must not stop the startup.
+  try {
+    const enqueued = await enqueueFirstSync({
+      leagues: syncLeaguesQueue,
+      teams: syncTeamsQueue,
+      matches: syncMatchesQueue,
+    });
+    if (enqueued) logger.info('No complete sync recorded yet: first sync enqueued');
+  } catch (err) {
+    logger.error({ err }, 'Could not enqueue the first sync');
+  }
 
   logger.info(
     { workerCount: workers.length },

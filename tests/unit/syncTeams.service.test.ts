@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { prisma } from '../../src/config/database.js';
-import { apiFootball } from '../../src/integrations/apiFootball.js';
+import type * as FootballDataModule from '../../src/integrations/footballData.js';
+import { footballData, FootballDataRequestError } from '../../src/integrations/footballData.js';
 import { invalidateCache } from '../../src/middleware/cache.js';
 import { teamRepository } from '../../src/repositories/team.repository.js';
 import { syncTeamsService } from '../../src/services/syncTeams.service.js';
@@ -10,9 +11,9 @@ vi.mock('../../src/config/database.js', () => ({
   disconnectDatabase: vi.fn(),
 }));
 
-vi.mock('../../src/integrations/apiFootball.js', () => ({
-  apiFootball: { get: vi.fn() },
-  isApiFootballAuthOrQuotaError: () => false,
+vi.mock('../../src/integrations/footballData.js', async (importActual) => ({
+  ...(await importActual<typeof FootballDataModule>()),
+  footballData: { getTeams: vi.fn() },
 }));
 
 vi.mock('../../src/repositories/team.repository.js', () => ({
@@ -24,19 +25,10 @@ vi.mock('../../src/middleware/cache.js', () => ({
   cacheMiddleware: vi.fn(),
 }));
 
-function team(id: number, name: string, code: string | null, venue: string | null) {
-  return {
-    team: { id, name, code, country: 'Portugal', founded: null, national: false, logo: '' },
-    venue: {
-      id: null,
-      name: venue,
-      address: null,
-      city: null,
-      capacity: null,
-      surface: null,
-      image: null,
-    },
-  };
+function storedLeagues(...externalIds: number[]): void {
+  vi.mocked(prisma.league.findMany).mockResolvedValue(
+    externalIds.map((externalId) => ({ externalId })) as never,
+  );
 }
 
 describe('syncTeamsService', () => {
@@ -46,56 +38,63 @@ describe('syncTeamsService', () => {
     vi.mocked(teamRepository.upsertByExternalId).mockResolvedValue({} as never);
   });
 
-  it('requests SYNC_SEASON and derives the short name and stadium', async () => {
-    vi.mocked(prisma.league.findMany).mockResolvedValue([
-      { externalId: 94 },
-      { externalId: null },
-    ] as Awaited<ReturnType<typeof prisma.league.findMany>>);
-    vi.mocked(apiFootball.get).mockResolvedValue({
-      response: [
-        team(212, 'FC Porto', 'POR', 'Estádio do Dragão'),
-        team(211, 'benfica', null, null),
-      ],
-    } as Awaited<ReturnType<typeof apiFootball.get>>);
+  it('stores the three-letter code and the ground, with a fallback for each', async () => {
+    storedLeagues(2021);
+    vi.mocked(footballData.getTeams).mockResolvedValue([
+      { id: 57, name: 'Arsenal FC', tla: 'ARS', venue: 'Emirates Stadium' },
+      { id: 61, name: 'chelsea', tla: null, venue: null },
+    ]);
 
-    const result = await syncTeamsService.syncAll();
-
-    expect(result).toEqual({ synced: 2, errors: 0 });
-    expect(apiFootball.get).toHaveBeenCalledWith('/teams', { league: 94, season: 2024 });
-    expect(teamRepository.upsertByExternalId).toHaveBeenCalledWith(212, {
-      externalId: 212,
-      name: 'FC Porto',
-      shortName: 'POR',
-      stadium: 'Estádio do Dragão',
+    await expect(syncTeamsService.syncAll()).resolves.toEqual({
+      synced: 2,
+      errors: 0,
+      skipped: false,
     });
-    expect(teamRepository.upsertByExternalId).toHaveBeenCalledWith(211, {
-      externalId: 211,
-      name: 'benfica',
-      shortName: 'BEN',
+
+    expect(footballData.getTeams).toHaveBeenCalledWith(2021);
+    expect(teamRepository.upsertByExternalId).toHaveBeenCalledWith(57, {
+      externalId: 57,
+      name: 'Arsenal FC',
+      shortName: 'ARS',
+      stadium: 'Emirates Stadium',
+    });
+    expect(teamRepository.upsertByExternalId).toHaveBeenCalledWith(61, {
+      externalId: 61,
+      name: 'chelsea',
+      shortName: 'CHE',
       stadium: 'Unknown',
     });
     expect(invalidateCache).toHaveBeenCalledWith('teams:*');
   });
 
-  it('counts fetch and upsert failures without using the league season field', async () => {
-    vi.mocked(prisma.league.findMany).mockResolvedValue([
-      { externalId: 1 },
-      { externalId: 2 },
-    ] as Awaited<ReturnType<typeof prisma.league.findMany>>);
-    vi.mocked(apiFootball.get)
-      .mockResolvedValueOnce({ response: [team(9, 'Odd', 'ODD', 'Ground')] } as Awaited<
-        ReturnType<typeof apiFootball.get>
-      >)
-      .mockRejectedValueOnce(new Error('timeout'));
-    vi.mocked(teamRepository.upsertByExternalId).mockRejectedValue(new Error('write'));
+  it('skips a malformed team and a failed write, and keeps the rest', async () => {
+    storedLeagues(2021);
+    vi.mocked(footballData.getTeams).mockResolvedValue([
+      { id: null, name: 'No id' },
+      { id: 1, name: 'Write fails' },
+      { id: 2, name: 'Stored' },
+    ]);
+    vi.mocked(teamRepository.upsertByExternalId).mockRejectedValueOnce(new Error('write'));
 
-    const result = await syncTeamsService.syncAll();
-
-    expect(apiFootball.get).toHaveBeenCalledWith('/teams', {
-      league: 1,
-      season: 2024,
+    await expect(syncTeamsService.syncAll()).resolves.toEqual({
+      synced: 1,
+      errors: 2,
+      skipped: false,
     });
-    expect(result).toEqual({ synced: 0, errors: 2 });
+  });
+
+  it('goes on after a failed request, stops at a refusal, and fails either way', async () => {
+    storedLeagues(2021, 2014, 2001);
+    vi.mocked(footballData.getTeams)
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockRejectedValueOnce(new FootballDataRequestError(429, 'slow down'));
+
+    await expect(syncTeamsService.syncAll()).rejects.toMatchObject({
+      code: 'PROVIDER_REFUSED',
+      synced: 0,
+      errors: 2,
+    });
+    expect(footballData.getTeams).toHaveBeenCalledTimes(2);
     expect(invalidateCache).toHaveBeenCalledWith('teams:*');
   });
 });

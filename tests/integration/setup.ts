@@ -4,7 +4,7 @@ import { disconnectRedis, redis } from '../../src/config/redis.js';
 
 beforeEach(async () => {
   await prisma.$executeRawUnsafe(
-    `TRUNCATE TABLE "MatchEvent", "Match", "Player", "Team", "League", "ApiKey" RESTART IDENTITY CASCADE`,
+    `TRUNCATE TABLE "MatchEvent", "Match", "Player", "Team", "League", "ApiKey", "SyncStatus" RESTART IDENTITY CASCADE`,
   );
   await redis.flushdb();
 });

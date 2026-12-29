@@ -1,12 +1,12 @@
 import { z } from 'zod';
 
 /**
- * API-Football league IDs published in the official beginner guide:
- * Premier League `39`, La Liga `140`, UEFA Champions League `2`.
+ * football-data.org competition ids, all in its free plan:
+ * Premier League `2021`, La Liga `2014`, UEFA Champions League `2001`.
  *
- * @see https://www.api-football.com/news/post/how-to-get-started-with-api-football-the-complete-beginners-guide
+ * @see https://api.football-data.org/v4/competitions
  */
-export const DEFAULT_SYNC_LEAGUE_IDS = '39,140,2';
+export const DEFAULT_SYNC_LEAGUE_IDS = '2021,2014,2001';
 
 /**
  * Parse `SYNC_LEAGUE_IDS`.

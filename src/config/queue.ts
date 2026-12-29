@@ -15,7 +15,7 @@ import { bullmqConnectionOptions } from './redisConnection.js';
  * ─────────────────────────
  * If this API scales to N servers, a standard cron package runs on ALL N servers
  * simultaneously. BullMQ uses Redis as a distributed lock — guaranteeing that
- * even with 10 servers running, the API-Football fetch happens exactly ONCE
+ * even with 10 servers running, the football-data.org fetch happens exactly ONCE
  * per interval. This protects rate limits and prevents database collisions.
  */
 const connection = bullmqConnectionOptions(config.REDIS_URL);
