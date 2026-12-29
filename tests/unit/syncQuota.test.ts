@@ -22,7 +22,7 @@ vi.mock('../../src/config/database.js', () => ({
       updateMany: vi.fn(),
       upsert: vi.fn(),
     },
-    team: { findUnique: vi.fn() },
+    team: { findMany: vi.fn(), findUnique: vi.fn() },
     player: { findUnique: vi.fn() },
     matchEvent: { findFirst: vi.fn(), create: vi.fn() },
   },

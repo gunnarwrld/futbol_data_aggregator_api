@@ -113,6 +113,16 @@ describe('leagues API', () => {
     expect(afterWrite.body.data[0].name).toBe('Serie A');
   });
 
+  it('shares a cache entry across query order, leading zeros, and unknown parameters', async () => {
+    const first = await request(app).get('/api/v1/leagues?limit=2&page=01');
+    expect(first.status).toBe(200);
+    expect(first.headers['x-cache']).toBe('MISS');
+
+    const second = await request(app).get('/api/v1/leagues?page=1&limit=2&unused=1');
+    expect(second.headers['x-cache']).toBe('HIT');
+    expect(second.body).toEqual(first.body);
+  });
+
   it('returns 404 when updating or deleting a missing league', async () => {
     const auth = await apiKeyHeader();
     const updated = await request(app)
