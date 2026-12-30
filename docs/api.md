@@ -9,6 +9,7 @@ All routes except `/health` live under `/api/v1`. List responses are
 | Method | Path | Auth | Notes |
 |---|---|---|---|
 | `GET` | `/health` | none | Liveness. Not authenticated or rate limited |
+| `GET` | `/api/v1/status` | optional key | Data source and the last result of each sync job. Not cached |
 | `GET` | `/api/v1/leagues`, `/teams`, `/matches`, `/players` | optional key | Paginated: `page`, `limit` (default 20, max 100), `sortBy`, `sortOrder` |
 | `GET` | `/api/v1/{resource}/:id` | optional key | Detail; a match includes its league, teams and events |
 | `GET` | `/api/v1/matches/live` | optional key | Matches with status `LIVE`, `IN_PLAY` or `PAUSED` |
@@ -20,6 +21,41 @@ All routes except `/health` live under `/api/v1`. List responses are
 
 List filters: leagues `country`, `season`; teams `name`; matches `leagueId`, `teamId`, `status`,
 `startDate`, `endDate`; players `teamId`, `position`.
+
+## Data status
+
+`GET /api/v1/status` tells where the data comes from and how fresh it is:
+
+```json
+{
+  "success": true,
+  "data": {
+    "source": {
+      "name": "football-data.org",
+      "url": "https://www.football-data.org",
+      "attribution": "Football data provided by the Football-Data.org API"
+    },
+    "upToDate": false,
+    "jobs": [
+      {
+        "job": "leagues",
+        "lastAttemptAt": "2026-12-29T03:00:01.000Z",
+        "lastSuccessAt": "2026-12-28T03:00:01.000Z",
+        "lastError": "PROVIDER_REFUSED",
+        "synced": 0,
+        "errors": 1,
+        "stale": false
+      }
+    ]
+  }
+}
+```
+
+There is one entry each for `leagues`, `teams`, `matches` and `live-matches`; the example shows one.
+`lastSuccessAt` dates the data being served, and `synced` and `errors` count the last attempt. A job is `stale`
+when it has not succeeded for two of its intervals plus an hour. `live-matches` is never stale, because it only
+runs around kickoffs. `upToDate` is false when any job is stale or its last attempt failed. The `lastError`
+codes are listed in [sync.md](sync.md#errors-and-retries).
 
 ## API keys
 
@@ -77,10 +113,10 @@ Socket.io listens on path `/api/v1/realtime` (any origin is allowed).
 | `subscribe:match` (match id) / `unsubscribe:match` | join or leave room `match:<id>` |
 | `subscribe:live-matches` / `unsubscribe:live-matches` | join or leave room `live-matches` |
 
-The live sync job emits to both rooms:
-
-- `match:update` with `{ matchId, homeScore, awayScore, status }` when the score or live status changes;
-- `match:event` with the new `MatchEvent` row (`GOAL`, `YELLOW_CARD`, `RED_CARD`, `CARD`, `SUBSTITUTION`, `VAR`).
+The live sync job emits `match:update` with `{ matchId, homeScore, awayScore, status }` to both rooms when the
+score or status of a match changes, including when it finishes. The job runs every 5 minutes and the provider's
+free plan delays scores, so this follows a match but is not a real-time feed. Goals and cards are not sent: the
+free plan does not include them.
 
 ```javascript
 import { io } from "socket.io-client";
@@ -88,7 +124,6 @@ import { io } from "socket.io-client";
 const socket = io("http://localhost:3000", { path: "/api/v1/realtime" });
 socket.emit("subscribe:live-matches");
 socket.on("match:update", ({ matchId, homeScore, awayScore, status }) => { /* ... */ });
-socket.on("match:event", (event) => { /* ... */ });
 ```
 
 ## Database outages

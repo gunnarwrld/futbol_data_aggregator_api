@@ -1,6 +1,6 @@
 # Local stack for the API.
 # BullMQ workers run inside the API process (see src/server.ts). Redis is the
-# lock, so extra API replicas would not double-fetch API-Football.
+# lock, so extra API replicas would not double-fetch football-data.org.
 services:
   postgres:
     image: postgres:16-alpine
@@ -36,8 +36,8 @@ services:
       PORT: 3000
       DATABASE_URL: postgresql://futbol:futbol@postgres:5432/futbol_data
       REDIS_URL: redis://redis:6379
-      API_FOOTBALL_KEY: ${API_FOOTBALL_KEY:-your_api_key_here}
-      API_FOOTBALL_BASE_URL: ${API_FOOTBALL_BASE_URL:-https://v3.football.api-sports.io}
+      FOOTBALL_DATA_API_KEY: ${FOOTBALL_DATA_API_KEY:-your_api_key_here}
+      FOOTBALL_DATA_BASE_URL: ${FOOTBALL_DATA_BASE_URL:-https://api.football-data.org/v4}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:
       - '3000:3000'

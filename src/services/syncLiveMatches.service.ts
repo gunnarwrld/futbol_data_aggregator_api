@@ -1,4 +1,5 @@
-import { apiFootball, isApiFootballAuthOrQuotaError } from '../integrations/apiFootball.js';
+import { footballData, isFootballDataRefusal } from '../integrations/footballData.js';
+import { parseProviderMatch, type ProviderMatch } from '../integrations/footballDataMatch.js';
 import { invalidateCache } from '../middleware/cache.js';
 import { config } from '../config/index.js';
 import { logger } from '../config/logger.js';
@@ -13,86 +14,99 @@ import {
   livePollGate,
 } from './livePollGate.js';
 import {
-  type ApiFootballFixture,
-  type ApiFootballFixtureEvent,
-  type ApiFootballResponse,
-} from '../types/index.js';
+  providerFailureCode,
+  SKIPPED_SYNC,
+  SyncFailedError,
+  type SyncCounts,
+  type SyncResult,
+} from './syncFailure.js';
 
-/**
- * Map API-Football event types to our schema event types.
- */
-const EVENT_TYPE_MAP: Record<string, string> = {
-  Goal: 'GOAL',
-  Card: 'CARD', // Further refined by detail (Yellow/Red)
-  subst: 'SUBSTITUTION',
-  Var: 'VAR',
-};
+interface MatchUpdate {
+  matchId: string;
+  status: string;
+  homeScore: number;
+  awayScore: number;
+}
 
-/**
- * Refine card events into specific types based on the detail field.
- */
-function mapEventType(type: string, detail: string): string {
-  if (type === 'Card') {
-    if (detail.toLowerCase().includes('yellow')) return 'YELLOW_CARD';
-    if (detail.toLowerCase().includes('red')) return 'RED_CARD';
-    return 'CARD';
+function broadcast(update: MatchUpdate): void {
+  try {
+    const io = getSocketIO();
+    io.to(`match:${update.matchId}`).emit('match:update', update);
+    io.to('live-matches').emit('match:update', update);
+  } catch (err) {
+    logger.warn({ err, matchId: update.matchId }, 'Could not broadcast a score update');
   }
-  return EVENT_TYPE_MAP[type] ?? type.toUpperCase();
+}
+
+/** Writes and broadcasts the matches whose score or status differs from the stored row. */
+async function storeChanges(matches: ProviderMatch[]): Promise<SyncCounts> {
+  let synced = 0;
+  let errors = 0;
+
+  const storedMatches = await prisma.match.findMany({
+    where: { externalId: { in: matches.map((match) => match.externalId) } },
+    select: { id: true, externalId: true, status: true, homeScore: true, awayScore: true },
+  });
+  const storedByExternalId = new Map(storedMatches.map((match) => [match.externalId, match]));
+
+  for (const { externalId, status, homeScore, awayScore } of matches) {
+    const stored = storedByExternalId.get(externalId);
+    if (!stored) continue;
+
+    const unchanged =
+      stored.status === status && stored.homeScore === homeScore && stored.awayScore === awayScore;
+    if (unchanged) continue;
+
+    try {
+      await prisma.match.update({
+        where: { id: stored.id },
+        data: { status, homeScore, awayScore },
+      });
+      synced++;
+    } catch (err) {
+      errors++;
+      logger.error({ err, matchId: externalId }, 'Failed to store a live match');
+      continue;
+    }
+
+    broadcast({ matchId: stored.id, status, homeScore, awayScore });
+  }
+
+  return { synced, errors };
 }
 
 /**
  * Live Match Sync Service.
  *
- * Fetches currently live fixtures from API-Football and updates
- * scores, statuses, and match events in real time.
+ * Refreshes scores and statuses around kickoff times with a single
+ * `GET /matches?dateFrom=&dateTo=` request for all watched leagues. Scores on the free
+ * plan are delayed, so this follows a match; it is not a real-time feed.
  *
- * The BullMQ scheduler ticks every 60 seconds. This method skips the
- * API-Football request when:
+ * No request is made when:
  * - `SYNC_LEAGUE_IDS` is empty
- * - a backoff window is open (idle, empty database, or 403/429)
+ * - a backoff window is open (idle, empty database, or a refusal)
  * - none of the watched leagues are stored yet
  * - no watched match is `LIVE` or `SCHEDULED` inside the kickoff window
  *
- * A `LIVE` row whose kickoff is older than that window is not a reason to
- * call API-Football. `syncLive` only writes `LIVE` for fixtures still in the
- * live feed, so those rows would otherwise stay `LIVE` until the 6-hour
- * match sync. They are set to `FINISHED` locally first. An empty live
- * payload then cannot keep spending a request every 10 minutes, including
- * when that match sync stops on HTTP 429.
+ * A match is closed with the final score the provider reports. A `LIVE` row older than
+ * the kickoff window is set to `FINISHED` locally, so it cannot stay live for hours
+ * when the provider stops answering.
  *
- * When a request is made, `live` is the watched ids joined with hyphens
- * (`live=39-140-2`), not `live=all`.
- *
- * API-Football endpoints:
- * - GET /fixtures?live={id-id-id}
- * - GET /fixtures/events?fixture={id}
- *
- * Schedule: Every 60 seconds, with the skips above
+ * Schedule: every 5 minutes, with the skips above.
  */
-export interface LiveSyncResult {
-  updated: number;
-  events: number;
-  errors: number;
-  skipped: boolean;
-}
-
 export const syncLiveMatchesService = {
-  /**
-   * Sync currently live matches for watched leagues, and their events.
-   *
-   * @returns Summary of sync results. `skipped` means no API-Football request was made.
-   */
-  async syncLive(): Promise<LiveSyncResult> {
+  /** @throws SyncFailedError when the provider could not be read. */
+  async syncLive(): Promise<SyncResult> {
     const leagueIds = config.SYNC_LEAGUE_IDS;
 
     if (leagueIds.length === 0) {
-      logger.info('Skipping live match sync — SYNC_LEAGUE_IDS is empty');
-      return { updated: 0, events: 0, errors: 0, skipped: true };
+      logger.info('Skipping live match sync: SYNC_LEAGUE_IDS is empty');
+      return SKIPPED_SYNC;
     }
 
     if (livePollGate.shouldSkip()) {
-      logger.debug('Skipping live match sync — backoff window');
-      return { updated: 0, events: 0, errors: 0, skipped: true };
+      logger.debug('Skipping live match sync: backoff window');
+      return SKIPPED_SYNC;
     }
 
     const leagues = await prisma.league.findMany({
@@ -102,8 +116,8 @@ export const syncLiveMatchesService = {
 
     if (leagues.length === 0) {
       livePollGate.backoff(LIVE_EMPTY_CATALOG_BACKOFF_MS);
-      logger.info('Skipping live match sync — watched leagues are not in the database');
-      return { updated: 0, events: 0, errors: 0, skipped: true };
+      logger.info('Skipping live match sync: watched leagues are not in the database');
+      return SKIPPED_SYNC;
     }
 
     const now = Date.now();
@@ -111,8 +125,6 @@ export const syncLiveMatchesService = {
     const windowEnd = new Date(now + LIVE_KICKOFF_LOOKAHEAD_MS);
     const watchedLeagueIds = leagues.map((league) => league.id);
 
-    // Past the window a match cannot still be in progress. Close it here so
-    // a stuck LIVE status cannot schedule another upstream request.
     const finishedStale = await prisma.match.updateMany({
       where: {
         leagueId: { in: watchedLeagueIds },
@@ -141,203 +153,45 @@ export const syncLiveMatchesService = {
 
     if (!candidate) {
       livePollGate.backoff(LIVE_IDLE_BACKOFF_MS);
-      logger.debug('Skipping live match sync — no watched match is live or about to start');
-      return { updated: 0, events: 0, errors: 0, skipped: true };
+      logger.debug('Skipping live match sync: no watched match is live or about to start');
+      return SKIPPED_SYNC;
     }
 
-    logger.info({ leagueIds }, 'Starting live match sync from API-Football');
+    logger.info({ leagueIds }, 'Starting live match sync');
 
-    let response: ApiFootballResponse<ApiFootballFixture>;
+    let items: unknown[];
 
     try {
-      response = await apiFootball.get<ApiFootballFixture>('/fixtures', {
-        live: leagueIds.join('-'),
-      });
+      items = await footballData.getMatchesBetween(windowStart, windowEnd);
     } catch (err) {
-      if (isApiFootballAuthOrQuotaError(err)) {
-        livePollGate.backoff(LIVE_UPSTREAM_BACKOFF_MS);
-        logger.error({ err }, 'Stopping live match sync — API-Football returned 403 or 429');
-      }
-
-      throw err;
+      if (isFootballDataRefusal(err)) livePollGate.backoff(LIVE_UPSTREAM_BACKOFF_MS);
+      throw new SyncFailedError(
+        'live-matches',
+        providerFailureCode(err),
+        { synced: 0, errors: 1 },
+        err,
+      );
     }
 
-    const watchedIds = new Set(leagueIds);
-    const liveFixtures = response.response.filter((item) => watchedIds.has(item.league.id));
-
-    if (liveFixtures.length === 0) {
-      livePollGate.backoff(LIVE_IDLE_BACKOFF_MS);
-      logger.debug('No live fixtures found for watched leagues');
-      return { updated: 0, events: 0, errors: 0, skipped: false };
-    }
-
-    livePollGate.clear();
-
-    let updated = 0;
-    let events = 0;
-    let errors = 0;
-
-    for (const item of liveFixtures) {
-      try {
-        // Find the match in our database by externalId
-        const existingMatch = await prisma.match.findUnique({
-          where: { externalId: item.fixture.id },
-          select: { id: true, homeScore: true, awayScore: true, status: true },
-        });
-
-        if (!existingMatch) {
-          logger.debug(
-            { fixtureId: item.fixture.id },
-            'Live fixture not tracked in our database — skipping',
-          );
-          continue;
-        }
-
-        const newHomeScore = item.goals.home ?? 0;
-        const newAwayScore = item.goals.away ?? 0;
-        const hasScoreChanged =
-          existingMatch.homeScore !== newHomeScore ||
-          existingMatch.awayScore !== newAwayScore ||
-          existingMatch.status !== 'LIVE';
-
-        // Update score and status
-        const updatedMatch = await prisma.match.update({
-          where: { id: existingMatch.id },
-          data: {
-            status: 'LIVE',
-            homeScore: newHomeScore,
-            awayScore: newAwayScore,
-          },
-        });
-
-        // Broadcast score update if changed
-        if (hasScoreChanged) {
-          try {
-            const io = getSocketIO();
-            const payload = {
-              matchId: updatedMatch.id,
-              homeScore: newHomeScore,
-              awayScore: newAwayScore,
-              status: 'LIVE',
-            };
-
-            // Broadcast to specific match room
-            io.to(`match:${updatedMatch.id}`).emit('match:update', payload);
-            // Broadcast to global live matches room
-            io.to('live-matches').emit('match:update', payload);
-
-            logger.debug({ matchId: updatedMatch.id }, 'Broadcasted score update via Socket.io');
-          } catch {
-            logger.warn('Socket.io not initialized or failed to emit');
-          }
-        }
-
-        updated++;
-
-        // Fetch and sync match events (goals, cards, substitutions)
-        try {
-          const eventsResponse = await apiFootball.get<ApiFootballFixtureEvent>(
-            '/fixtures/events',
-            { fixture: item.fixture.id },
-          );
-
-          for (const event of eventsResponse.response) {
-            try {
-              // Resolve the team by externalId
-              const team = await prisma.team.findUnique({
-                where: { externalId: event.team.id },
-                select: { id: true },
-              });
-
-              if (!team) continue;
-
-              // Resolve the player by externalId (nullable)
-              let playerId: string | null = null;
-              if (event.player.id) {
-                const player = await prisma.player.findUnique({
-                  where: { externalId: event.player.id },
-                  select: { id: true },
-                });
-                playerId = player?.id ?? null;
-              }
-
-              // Upsert event by match + team + minute + type to avoid duplicates
-              const eventType = mapEventType(event.type, event.detail);
-
-              // Check if this event already exists
-              const existing = await prisma.matchEvent.findFirst({
-                where: {
-                  matchId: existingMatch.id,
-                  teamId: team.id,
-                  minute: event.time.elapsed,
-                  eventType,
-                },
-              });
-
-              if (!existing) {
-                const newMatchEvent = await prisma.matchEvent.create({
-                  data: {
-                    matchId: existingMatch.id,
-                    teamId: team.id,
-                    playerId,
-                    eventType,
-                    minute: event.time.elapsed,
-                  },
-                });
-
-                // Broadcast new event
-                try {
-                  const io = getSocketIO();
-                  io.to(`match:${existingMatch.id}`).emit('match:event', newMatchEvent);
-                  io.to('live-matches').emit('match:event', newMatchEvent);
-                } catch {
-                  logger.warn('Socket.io not initialized or failed to emit');
-                }
-
-                events++;
-              }
-            } catch (err) {
-              logger.error(
-                { err, fixtureId: item.fixture.id, event },
-                'Failed to sync match event',
-              );
-              errors++;
-            }
-          }
-        } catch (err) {
-          if (isApiFootballAuthOrQuotaError(err)) {
-            throw err;
-          }
-
-          logger.error(
-            { err, fixtureId: item.fixture.id },
-            'Failed to fetch events for live fixture',
-          );
-          errors++;
-        }
-      } catch (err) {
-        if (isApiFootballAuthOrQuotaError(err)) {
-          livePollGate.backoff(LIVE_UPSTREAM_BACKOFF_MS);
-          logger.error(
-            { err, fixtureId: item.fixture.id },
-            'Stopping live match sync — API-Football returned 403 or 429',
-          );
-          throw err;
-        }
-
-        logger.error({ err, fixtureId: item.fixture.id }, 'Failed to sync live fixture');
-        errors++;
-      }
-    }
-
-    // Invalidate match and live match cache after sync
-    await invalidateCache('matches:*');
-
-    logger.info(
-      { liveFixtures: liveFixtures.length, updated, events, errors },
-      'Live match sync completed',
+    const parsed = items.map(parseProviderMatch);
+    const watchedIds = new Set<number | undefined>(leagueIds);
+    const matches = parsed.filter(
+      (match): match is ProviderMatch => match !== null && watchedIds.has(match.competitionId),
     );
+    const malformed = parsed.filter((match) => match === null).length;
 
-    return { updated, events, errors, skipped: false };
+    if (matches.some((match) => match.status === 'LIVE')) {
+      livePollGate.clear();
+    } else {
+      livePollGate.backoff(LIVE_IDLE_BACKOFF_MS);
+    }
+
+    const { synced, errors } = await storeChanges(matches);
+
+    if (synced > 0) await invalidateCache('matches:*');
+
+    logger.info({ matches: matches.length, synced, errors, malformed }, 'Live match sync finished');
+
+    return { synced, errors: errors + malformed, skipped: false };
   },
 };

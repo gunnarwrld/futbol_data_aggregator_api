@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { apiFootball } from '../../src/integrations/apiFootball.js';
+import type * as FootballDataModule from '../../src/integrations/footballData.js';
+import { footballData, FootballDataRequestError } from '../../src/integrations/footballData.js';
 import { invalidateCache } from '../../src/middleware/cache.js';
 import { leagueRepository } from '../../src/repositories/league.repository.js';
 import { syncLeaguesService } from '../../src/services/syncLeagues.service.js';
 
-vi.mock('../../src/integrations/apiFootball.js', () => ({
-  apiFootball: { get: vi.fn() },
-  isApiFootballAuthOrQuotaError: () => false,
+vi.mock('../../src/integrations/footballData.js', async (importActual) => ({
+  ...(await importActual<typeof FootballDataModule>()),
+  footballData: { getCompetition: vi.fn() },
 }));
 
 vi.mock('../../src/repositories/league.repository.js', () => ({
@@ -18,16 +19,12 @@ vi.mock('../../src/middleware/cache.js', () => ({
   cacheMiddleware: vi.fn(),
 }));
 
-function league(id: number, name: string, seasons: { year: number; current: boolean }[]) {
+function competition(id: number, name: string, season: [string, string] | null) {
   return {
-    league: { id, name, type: 'League', logo: 'https://logo' },
-    country: { name: 'Portugal', code: 'PT', flag: null },
-    seasons: seasons.map((season) => ({
-      year: season.year,
-      start: `${season.year}-08-01`,
-      end: `${season.year + 1}-05-01`,
-      current: season.current,
-    })),
+    id,
+    name,
+    area: { name: 'England' },
+    currentSeason: season ? { startDate: season[0], endDate: season[1] } : null,
   };
 }
 
@@ -38,55 +35,67 @@ describe('syncLeaguesService', () => {
     vi.mocked(leagueRepository.upsertByExternalId).mockResolvedValue({} as never);
   });
 
-  it('upserts the current season and invalidates the league cache', async () => {
-    vi.mocked(apiFootball.get).mockImplementation(async (_endpoint, params) => {
-      const id = Number(params?.id);
-      if (id === 39) {
-        return {
-          response: [
-            league(39, 'Premier League', [
-              { year: 2024, current: false },
-              { year: 2025, current: true },
-            ]),
-          ],
-        } as Awaited<ReturnType<typeof apiFootball.get>>;
-      }
-      if (id === 140) {
-        return {
-          response: [league(140, 'La Liga', [])],
-        } as Awaited<ReturnType<typeof apiFootball.get>>;
-      }
-      return { response: [] } as Awaited<ReturnType<typeof apiFootball.get>>;
+  it('stores each competition with the years of its current season', async () => {
+    vi.mocked(footballData.getCompetition)
+      .mockResolvedValueOnce(competition(2021, 'Premier League', ['2026-08-21', '2027-05-30']))
+      .mockResolvedValueOnce(competition(2014, 'Primera Division', ['2026-02-01', '2026-11-30']))
+      .mockResolvedValueOnce(competition(2001, 'UEFA Champions League', null));
+
+    await expect(syncLeaguesService.syncAll()).resolves.toEqual({
+      synced: 3,
+      errors: 0,
+      skipped: false,
     });
 
-    const result = await syncLeaguesService.syncAll();
-
-    expect(result).toEqual({ synced: 2, errors: 1 });
-    expect(leagueRepository.upsertByExternalId).toHaveBeenNthCalledWith(1, 39, {
-      externalId: 39,
+    expect(leagueRepository.upsertByExternalId).toHaveBeenNthCalledWith(1, 2021, {
+      externalId: 2021,
       name: 'Premier League',
-      country: 'Portugal',
-      season: '2025/2026',
+      country: 'England',
+      season: '2026/2027',
     });
-    expect(leagueRepository.upsertByExternalId).toHaveBeenNthCalledWith(2, 140, {
-      externalId: 140,
-      name: 'La Liga',
-      country: 'Portugal',
-      season: 'Unknown',
+    const seasons = vi
+      .mocked(leagueRepository.upsertByExternalId)
+      .mock.calls.map(([, data]) => data.season);
+    expect(seasons).toEqual(['2026/2027', '2026', 'Unknown']);
+    expect(invalidateCache).toHaveBeenCalledWith('leagues:*');
+  });
+
+  it('stores the other competitions and then fails when one request fails', async () => {
+    vi.mocked(footballData.getCompetition)
+      .mockResolvedValueOnce(competition(2021, 'Premier League', null))
+      .mockRejectedValueOnce(new Error('socket hang up'))
+      .mockResolvedValueOnce(competition(2001, 'UEFA Champions League', null));
+
+    await expect(syncLeaguesService.syncAll()).rejects.toMatchObject({
+      name: 'SyncFailedError',
+      code: 'PROVIDER_ERROR',
+      synced: 2,
+      errors: 1,
     });
     expect(invalidateCache).toHaveBeenCalledWith('leagues:*');
   });
 
-  it('counts a failed upsert and still clears the cache', async () => {
-    vi.mocked(apiFootball.get).mockImplementation(async (_endpoint, params) => {
-      const id = Number(params?.id);
-      return {
-        response: [league(id, 'Primeira Liga', [{ year: 2025, current: true }])],
-      } as Awaited<ReturnType<typeof apiFootball.get>>;
-    });
-    vi.mocked(leagueRepository.upsertByExternalId).mockRejectedValue(new Error('unique'));
+  it('stops at a refusal and fails, even when a competition was stored before it', async () => {
+    vi.mocked(footballData.getCompetition)
+      .mockResolvedValueOnce(competition(2021, 'Premier League', null))
+      .mockRejectedValueOnce(new FootballDataRequestError(403, 'restricted'));
 
-    await expect(syncLeaguesService.syncAll()).resolves.toEqual({ synced: 0, errors: 3 });
-    expect(invalidateCache).toHaveBeenCalledWith('leagues:*');
+    await expect(syncLeaguesService.syncAll()).rejects.toMatchObject({
+      code: 'PROVIDER_REFUSED',
+      synced: 1,
+      errors: 1,
+    });
+    expect(footballData.getCompetition).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails when nothing could be written to the database', async () => {
+    vi.mocked(footballData.getCompetition).mockResolvedValue(competition(2021, 'Any', null));
+    vi.mocked(leagueRepository.upsertByExternalId).mockRejectedValue(new Error('write'));
+
+    await expect(syncLeaguesService.syncAll()).rejects.toMatchObject({
+      code: 'NOTHING_STORED',
+      synced: 0,
+      errors: 3,
+    });
   });
 });

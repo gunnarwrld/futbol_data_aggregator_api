@@ -1,7 +1,6 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
 import { syncLeagueIdsSchema } from './syncLeagueIds.js';
-import { syncSeasonSchema } from './syncSeason.js';
 
 dotenv.config();
 
@@ -20,22 +19,16 @@ const envSchema = z.object({
   /* ── Redis ─────────────────────────────────────────────── */
   REDIS_URL: z.url().default('redis://localhost:6379'),
 
-  /* ── API-Football ──────────────────────────────────────── */
-  // Trimmed so a key pasted with whitespace fails here, not as an upstream 403.
-  API_FOOTBALL_KEY: z.string().trim().min(1),
-  API_FOOTBALL_BASE_URL: z.url().default('https://v3.football.api-sports.io'),
+  /* ── football-data.org ─────────────────────────────────── */
+  // Trimmed so a key pasted with whitespace is not refused by the provider.
+  FOOTBALL_DATA_API_KEY: z.string().trim().min(1),
+  FOOTBALL_DATA_BASE_URL: z.url().default('https://api.football-data.org/v4'),
 
   /**
-   * API-Football league IDs to sync. Comma-separated. Empty syncs nothing.
-   * Default is Premier League (39), La Liga (140), and the Champions League (2).
+   * football-data.org competition ids to sync. Comma-separated. Empty syncs nothing.
+   * Default is Premier League (2021), La Liga (2014) and the Champions League (2001).
    */
   SYNC_LEAGUE_IDS: syncLeagueIdsSchema,
-
-  /**
-   * API-Football season year for team and match sync. The Free plan
-   * only serves 2022–2024, so this defaults to 2024 when unset.
-   */
-  SYNC_SEASON: syncSeasonSchema,
 
   /* ── Rate Limiting ─────────────────────────────────────── */
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(900_000),

@@ -1,8 +1,10 @@
 # Fútbol Data Aggregator API
 
-A TypeScript REST API that pulls league, team and fixture data from [API-Football](https://www.api-football.com/),
+A TypeScript REST API that pulls league, team and match data from [football-data.org](https://www.football-data.org),
 stores it in PostgreSQL, and serves it through cached, rate-limited Express endpoints. Background sync runs
-as BullMQ jobs, and live score changes are pushed to subscribers over Socket.io.
+as BullMQ jobs, and score changes are pushed to subscribers over Socket.io.
+
+Football data provided by the Football-Data.org API.
 
 <p align="center">
   <img src="docs/img/live-api.png" alt="Terminal capture dated 1 Dec 2026: curl against the Railway deployment. /health returns status ok; /api/v1/leagues?limit=3 returns HTTP/2 200 with x-cache HIT, x-ratelimit-limit 50, x-ratelimit-remaining 49 and x-ratelimit-reset 3600, and lists La Liga, Premier League and UEFA Champions League" width="820" />
@@ -16,20 +18,24 @@ as BullMQ jobs, and live score changes are pushed to subscribers over Socket.io.
 </p>
 
 > **Status:** deployed on Railway at <https://futboldataaggregatorapi-production.up.railway.app>
-> (public reads only, for example `/health` and `/api/v1/leagues`). It runs on API-Football's free plan,
-> which only serves seasons 2022–2024, so team and fixture sync use `SYNC_SEASON=2024` and the fixture
-> tables can be empty. There is no web client; this is an API.
+> (public reads only, for example `/health` and `/api/v1/leagues`). It runs on football-data.org's free plan:
+> current season, delayed scores, no goal scorers or cards. `/api/v1/status` shows when each part of the data
+> was last refreshed. There is no web client; this is an API.
 
 ## Highlights
 
-- **Quota-aware sync.** Four BullMQ job schedulers: leagues daily at 03:00, teams daily at 04:00, fixtures
-  every 6 hours and live scores every 60 seconds. Only the leagues in `SYNC_LEAGUE_IDS` are requested, the
-  live job only calls API-Football while a watched match is between 15 minutes before kickoff and 3 hours
-  after, and a 403 or 429 stops the loop. With the three default leagues a quiet day costs 18 upstream
-  requests, well under the free plan's 100 a day.
+- **Quota-aware sync.** Four BullMQ job schedulers: leagues daily at 03:00, teams daily at 04:00, matches
+  every 6 hours and scores in play every 5 minutes. Only the leagues in `SYNC_LEAGUE_IDS` are requested, the
+  live job only calls the provider while a watched match is between 15 minutes before kickoff and 3 hours
+  after, and a refusal stops the loop. The free plan allows 10 requests a minute; with the three default
+  leagues each job makes at most 3.
   Proved by `tests/unit/syncQuota.test.ts`. → [Sync schedule and quota](docs/sync.md)
-- **Real-time push.** Score changes go out as `match:update` and new events as `match:event` on the
-  Socket.io path `/api/v1/realtime`, to the `match:<id>` and `live-matches` rooms.
+- **Failures are visible.** A sync that did not get its data fails its job instead of ending as completed, and
+  `/api/v1/status` shows the last success, the last error and whether the data is stale. An invalid key or a
+  rate limit is not retried. Proved by `tests/unit/syncJob.test.ts`, `tests/unit/status.service.test.ts` and
+  `tests/integration/status.test.ts`. → [Data status](docs/api.md#data-status)
+- **Score push.** Score and status changes go out as `match:update` on the Socket.io path
+  `/api/v1/realtime`, to the `match:<id>` and `live-matches` rooms.
   The broadcasts are proved by `tests/unit/syncLiveMatches.service.test.ts`; no test connects a real
   Socket.io client or covers the subscribe events.
 - **API keys and rate limits.** Reads are public, writes need an API key and key administration needs an
@@ -60,23 +66,24 @@ flowchart LR
     redis[(Redis)] -.- rl
     redis -.- routes
     redis -.- jobs
-    jobs --> af[API-Football]
+    jobs --> fd[football-data.org]
     jobs --> svc
-    jobs -->|match:update / match:event| io["Socket.io<br/>/api/v1/realtime"] --> sub([subscribers])
+    jobs -->|match:update| io["Socket.io<br/>/api/v1/realtime"] --> sub([subscribers])
 ```
 
 | Layer | Folder | Responsibility |
 |---|---|---|
 | Routes | `src/routes/` | Mount `/api/v1` resources and attach the cache to selected GETs |
 | Controllers | `src/controllers/` | Read query and body, pick the status code, shape the JSON envelope |
-| Services | `src/services/` | Business rules, API key hashing, API-Football sync, live-poll gate |
+| Services | `src/services/` | Business rules, API key hashing, football-data.org sync, live-poll gate, data status |
 | Repositories | `src/repositories/` | Prisma queries |
-| Integrations | `src/integrations/apiFootball.ts` | API-Football HTTP client |
+| Integrations | `src/integrations/` | football-data.org HTTP client, response validation and status mapping |
 | Workers | `src/workers/index.ts` | The four BullMQ queues and their schedulers |
 | Middleware | `src/middleware/` | Auth, admin check, rate limiters, cache, error handler |
 | Config | `src/config/` | Zod-validated environment, logger, Prisma, Redis, BullMQ, Socket.io |
 
-The data model in `prisma/schema.prisma` is `League`, `Team`, `Player`, `Match`, `MatchEvent` and `ApiKey`.
+The data model in `prisma/schema.prisma` is `League`, `Team`, `Player`, `Match`, `MatchEvent`,
+`SyncStatus` and `ApiKey`.
 
 ## Quick start
 
@@ -85,7 +92,7 @@ With Docker Compose (PostgreSQL 16, Redis 7 and the API; the container runs `pri
 ```bash
 git clone https://github.com/gunnarwrld/futbol_data_aggregator_api.git
 cd futbol_data_aggregator_api
-API_FOOTBALL_KEY=your_api_key_here docker compose up --build --wait
+FOOTBALL_DATA_API_KEY=your_api_key_here docker compose up --build --wait
 curl http://localhost:3000/health
 curl http://localhost:3000/api/v1/leagues
 ```
@@ -94,30 +101,30 @@ On your machine you need Node.js 22, PostgreSQL and Redis:
 
 ```bash
 npm install
-cp .env.example .env        # DATABASE_URL and API_FOOTBALL_KEY are required
+cp .env.example .env        # DATABASE_URL and FOOTBALL_DATA_API_KEY are required
 npm run db:generate
 npm run db:migrate          # the database in DATABASE_URL must already exist
 npm run dev                 # API, Socket.io and BullMQ workers together
 ```
 
-The API boots with a placeholder key, but sync jobs fail until you use a real API-Football key, and every
-sync request counts against that key's daily quota. A fresh database stays empty until the league sync job
-runs (cron `0 3 * * *`, server time) or you create rows with an API key. Environment variables, the first
-admin key and the Railway setup are in [docs/deployment.md](docs/deployment.md).
+The API boots with a placeholder key, but sync jobs fail until you use a real one:
+[register for a free football-data.org key](https://www.football-data.org/client/register). With a real key an
+empty database starts to fill right after startup. Environment variables, the first admin key and the Railway
+setup are in [docs/deployment.md](docs/deployment.md).
 
 ## Tests and CI
 
 ```bash
 npm run lint
 npm run typecheck
-npm run test:unit           # mocks Postgres, Redis and API-Football
+npm run test:unit           # mocks Postgres, Redis and football-data.org
 npm run test:integration    # needs PostgreSQL and Redis
 npm run test:coverage       # both suites with coverage thresholds, as CI runs them
 ```
 
-There are 41 test files: 31 unit and 10 integration files that run against real PostgreSQL and Redis.
+There are 46 test files: 34 unit and 12 integration files that run against real PostgreSQL and Redis.
 Coverage thresholds are 90% lines and statements, 85% functions and 80% branches. The CI run of commit
-`d2c9c57` passed 199 tests with 94.12% statements, 89.36% branches, 94.08% functions and 94.65% lines covered.
+`a54ee10` passed 248 tests with 95.46% statements, 90.73% branches, 94.73% functions and 95.96% lines covered.
 
 [`ci.yml`](.github/workflows/ci.yml) runs on pushes to `main` and on pull requests: lint, typecheck and
 `test:coverage` against PostgreSQL 16 and Redis 7 service containers, plus a Docker image build.
@@ -125,10 +132,11 @@ Husky runs `npm test` before each commit and Commitlint checks each message.
 
 ## Limits
 
-- API-Football's free plan serves seasons 2022–2024 only and about 100 requests a day. The app does not
-  count requests itself; it limits them by design and stops on a 403 or 429.
-- The live job makes one extra `GET /fixtures/events` call per tracked live fixture on each tick. One live match
-  can cost 2 requests a minute, so it can use up 100 requests in under an hour.
+- football-data.org's free plan delays scores and has no goals, cards or line-ups, so the sync fills no match
+  events or players. Its limit is 10 requests a minute. The app does not count requests itself; it limits them
+  by design and stops on a refusal.
+- `Match.status` has three values, so a cancelled match is stored as `FINISHED` and a postponed one as
+  `SCHEDULED`.
 - The Railway Postgres sleeps when idle, so the first request after a pause can be slow or return a 503.
 - Socket.io allows any origin, and no test covers a real client connection.
 - The single-run guarantee across several API instances comes from BullMQ's Redis-backed schedulers; no

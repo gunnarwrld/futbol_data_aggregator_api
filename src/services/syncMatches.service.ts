@@ -1,221 +1,167 @@
-import { apiFootball, isApiFootballAuthOrQuotaError } from '../integrations/apiFootball.js';
+import { footballData, isFootballDataRefusal } from '../integrations/footballData.js';
+import { parseProviderMatch, type ProviderMatch } from '../integrations/footballDataMatch.js';
 import { invalidateCache } from '../middleware/cache.js';
 import { config } from '../config/index.js';
 import { logger } from '../config/logger.js';
 import { prisma } from '../config/database.js';
-import { type ApiFootballFixture } from '../types/index.js';
+import { finishSync, SKIPPED_SYNC, type SyncCounts, type SyncResult } from './syncFailure.js';
 
-/**
- * API-Football fixture status → our schema status mapping.
- *
- * API-Football uses short codes like "NS", "1H", "FT".
- * We normalize these to our three canonical statuses.
- */
-const STATUS_MAP: Record<string, string> = {
-  // Not started
-  TBD: 'SCHEDULED',
-  NS: 'SCHEDULED',
-  // In progress
-  '1H': 'LIVE',
-  HT: 'LIVE',
-  '2H': 'LIVE',
-  ET: 'LIVE',
-  BT: 'LIVE',
-  P: 'LIVE',
-  SUSP: 'LIVE',
-  INT: 'LIVE',
-  LIVE: 'LIVE',
-  // Finished
-  FT: 'FINISHED',
-  AET: 'FINISHED',
-  PEN: 'FINISHED',
-  // Cancelled / Postponed
-  PST: 'SCHEDULED',
-  CANC: 'FINISHED',
-  ABD: 'FINISHED',
-  AWD: 'FINISHED',
-  WO: 'FINISHED',
-};
-
-interface ProviderFixtureShape {
-  fixture?: { id?: unknown; date?: unknown; status?: { short?: unknown } | null } | null;
-  teams?: { home?: { id?: unknown } | null; away?: { id?: unknown } | null } | null;
-}
-
-/** Largest value of a PostgreSQL `integer`, the column type behind Prisma `Int`. */
-const MAX_INT4 = 2_147_483_647;
-
-/** True for an ID that fits the Prisma `Int` columns used for external IDs. */
-function isExternalId(value: unknown): value is number {
-  return Number.isInteger(value) && (value as number) >= 1 && (value as number) <= MAX_INT4;
-}
-
-/** Fixture ID for logs; never throws on a malformed provider item. */
-function fixtureIdOf(item: unknown): unknown {
-  return (item as ProviderFixtureShape | null | undefined)?.fixture?.id;
-}
-
-/** Why a provider fixture cannot be synced, or null when its shape is usable. */
-function invalidFixtureReason(item: unknown): string | null {
-  // Provider payloads are untrusted at runtime despite the declared type.
-  const raw = item as ProviderFixtureShape | null | undefined;
-  const fixture = raw?.fixture;
-  if (
-    !isExternalId(fixture?.id) ||
-    typeof fixture.date !== 'string' ||
-    typeof fixture.status?.short !== 'string'
-  ) {
-    return 'Skipping fixture — missing or invalid fixture metadata in provider response';
+/** Internal team ids by provider id, loaded with one query for a whole list of matches. */
+async function loadTeamIds(matches: ProviderMatch[]): Promise<Map<number, string>> {
+  const externalIds = new Set<number>();
+  for (const { homeTeamId, awayTeamId } of matches) {
+    if (homeTeamId !== null) externalIds.add(homeTeamId);
+    if (awayTeamId !== null) externalIds.add(awayTeamId);
   }
-  if (!isExternalId(raw?.teams?.home?.id) || !isExternalId(raw.teams.away?.id)) {
-    return 'Skipping fixture — missing or invalid home or away team in provider response';
+
+  const teamIds = new Map<number, string>();
+  if (externalIds.size === 0) return teamIds;
+
+  const teams = await prisma.team.findMany({
+    where: { externalId: { in: [...externalIds] } },
+    select: { id: true, externalId: true },
+  });
+  for (const { id, externalId } of teams) {
+    if (externalId !== null) teamIds.set(externalId, id);
   }
-  return null;
+
+  return teamIds;
+}
+
+async function storeMatches(leagueId: string, items: unknown[]): Promise<SyncCounts> {
+  let synced = 0;
+  let errors = 0;
+
+  // One malformed match is skipped, not the whole league.
+  const matches: ProviderMatch[] = [];
+  for (const item of items) {
+    const match = parseProviderMatch(item);
+    if (match) {
+      matches.push(match);
+    } else {
+      errors++;
+      logger.error(
+        { matchId: (item as { id?: unknown } | null)?.id },
+        'Skipping malformed match in provider response',
+      );
+    }
+  }
+
+  const teamIds = await loadTeamIds(matches);
+
+  for (const match of matches) {
+    // A knockout match has no teams until the draw. A later sync stores it.
+    if (match.homeTeamId === null || match.awayTeamId === null) continue;
+
+    const homeTeamId = teamIds.get(match.homeTeamId);
+    const awayTeamId = teamIds.get(match.awayTeamId);
+
+    if (!homeTeamId || !awayTeamId) {
+      logger.warn(
+        {
+          matchId: match.externalId,
+          homeExternalId: match.homeTeamId,
+          awayExternalId: match.awayTeamId,
+        },
+        'Skipping match: a team is not in the database yet',
+      );
+      continue;
+    }
+
+    const data = {
+      homeTeamId,
+      awayTeamId,
+      matchDate: match.matchDate,
+      status: match.status,
+      homeScore: match.homeScore,
+      awayScore: match.awayScore,
+    };
+
+    try {
+      await prisma.match.upsert({
+        where: { externalId: match.externalId },
+        create: { externalId: match.externalId, leagueId, ...data },
+        update: data,
+      });
+      synced++;
+    } catch (err) {
+      errors++;
+      logger.error({ err, matchId: match.externalId }, 'Failed to store match');
+    }
+  }
+
+  return { synced, errors };
 }
 
 /**
  * Match Sync Service.
  *
- * Fetches fixtures (matches) for each watched league from API-Football and
- * upserts them into PostgreSQL. Resolves team references by `externalId`.
- * Only leagues whose `externalId` is in `SYNC_LEAGUE_IDS` are queried.
- * An empty list makes no requests. The season year is `SYNC_SEASON`
- * (default 2024) so the Free plan can serve fixture data. A 403 or 429
- * stops the loop.
+ * Makes one `GET /competitions/{id}/matches` request per watched league that is already
+ * stored, and upserts the matches of its current season by `externalId`. Without synced
+ * teams no match could be stored, so no request is made. A refusal stops the loop.
  *
- * API-Football endpoint: GET /fixtures?league={id}&season={year}
- * Schedule: Every 6 hours (catches newly scheduled fixtures)
+ * Schedule: every 6 hours.
  */
 export const syncMatchesService = {
-  /**
-   * Sync matches for watched leagues from API-Football.
-   *
-   * @returns Summary of sync results
-   */
-  async syncAll(): Promise<{ synced: number; errors: number }> {
+  /** @throws SyncFailedError when a league could not be fetched or no match was stored. */
+  async syncAll(): Promise<SyncResult> {
     const leagueIds = config.SYNC_LEAGUE_IDS;
 
     if (leagueIds.length === 0) {
-      logger.info('Skipping match sync — SYNC_LEAGUE_IDS is empty');
-      return { synced: 0, errors: 0 };
+      logger.info('Skipping match sync: SYNC_LEAGUE_IDS is empty');
+      return SKIPPED_SYNC;
     }
-
-    const seasonYear = config.SYNC_SEASON;
-
-    logger.info({ leagueIds, season: seasonYear }, 'Starting match sync from API-Football');
 
     const leagues = await prisma.league.findMany({
       where: { externalId: { in: leagueIds } },
       select: { id: true, externalId: true },
     });
 
-    let synced = 0;
-    let errors = 0;
-
-    for (const league of leagues) {
-      if (!league.externalId) continue;
-
-      try {
-        const response = await apiFootball.get<ApiFootballFixture>('/fixtures', {
-          league: league.externalId,
-          season: seasonYear,
-        });
-
-        // Validate each fixture here so one malformed item is skipped, not the whole league.
-        const fixtures: ApiFootballFixture[] = [];
-        for (const item of response.response) {
-          const reason = invalidFixtureReason(item);
-          if (reason) {
-            logger.error({ fixtureId: fixtureIdOf(item) }, reason);
-            errors++;
-            continue;
-          }
-          fixtures.push(item);
-        }
-
-        const teamExternalIds = [
-          ...new Set(fixtures.flatMap((item) => [item.teams.home.id, item.teams.away.id])),
-        ];
-
-        const teams =
-          teamExternalIds.length === 0
-            ? []
-            : await prisma.team.findMany({
-                where: { externalId: { in: teamExternalIds } },
-                select: { id: true, externalId: true },
-              });
-
-        const teamIdByExternalId = new Map<number, string>();
-        for (const team of teams) {
-          if (team.externalId !== null) {
-            teamIdByExternalId.set(team.externalId, team.id);
-          }
-        }
-
-        for (const item of fixtures) {
-          try {
-            const homeTeamId = teamIdByExternalId.get(item.teams.home.id);
-            const awayTeamId = teamIdByExternalId.get(item.teams.away.id);
-
-            if (!homeTeamId || !awayTeamId) {
-              logger.warn(
-                {
-                  fixtureId: item.fixture.id,
-                  homeExternalId: item.teams.home.id,
-                  awayExternalId: item.teams.away.id,
-                },
-                'Skipping fixture — team(s) not found in database. Sync teams first.',
-              );
-              continue;
-            }
-
-            const status = STATUS_MAP[item.fixture.status.short] ?? 'SCHEDULED';
-
-            await prisma.match.upsert({
-              where: { externalId: item.fixture.id },
-              create: {
-                externalId: item.fixture.id,
-                leagueId: league.id,
-                homeTeamId,
-                awayTeamId,
-                matchDate: new Date(item.fixture.date),
-                status,
-                homeScore: item.goals.home ?? 0,
-                awayScore: item.goals.away ?? 0,
-              },
-              update: {
-                matchDate: new Date(item.fixture.date),
-                status,
-                homeScore: item.goals.home ?? 0,
-                awayScore: item.goals.away ?? 0,
-              },
-            });
-
-            synced++;
-          } catch (err) {
-            logger.error({ err, fixtureId: fixtureIdOf(item) }, 'Failed to sync fixture');
-            errors++;
-          }
-        }
-      } catch (err) {
-        logger.error(
-          { err, leagueExternalId: league.externalId },
-          'Failed to fetch fixtures for league',
-        );
-        errors++;
-
-        if (isApiFootballAuthOrQuotaError(err)) {
-          logger.error('Stopping match sync — API-Football returned 403 or 429');
-          break;
-        }
-      }
+    if (leagues.length === 0) {
+      logger.warn({ leagueIds }, 'Skipping match sync: no watched league is stored yet');
+      return SKIPPED_SYNC;
     }
 
-    // Invalidate match cache after successful sync
+    const syncedTeam = await prisma.team.findFirst({
+      where: { externalId: { not: null } },
+      select: { id: true },
+    });
+
+    if (!syncedTeam) {
+      logger.warn('Skipping match sync: no synced team is stored yet');
+      return SKIPPED_SYNC;
+    }
+
+    logger.info({ leagueIds }, 'Starting match sync');
+
+    let synced = 0;
+    let errors = 0;
+    let requestError: unknown;
+
+    for (const { id, externalId } of leagues) {
+      if (externalId === null) continue;
+
+      let items: unknown[];
+
+      try {
+        items = await footballData.getMatches(externalId);
+      } catch (err) {
+        errors++;
+        requestError = err;
+        logger.error({ err, leagueExternalId: externalId }, 'Failed to fetch matches for league');
+        if (isFootballDataRefusal(err)) break;
+        continue;
+      }
+
+      const counts = await storeMatches(id, items);
+      synced += counts.synced;
+      errors += counts.errors;
+    }
+
     await invalidateCache('matches:*');
 
-    logger.info({ synced, errors }, 'Match sync completed');
+    logger.info({ synced, errors }, 'Match sync finished');
 
-    return { synced, errors };
+    return finishSync('matches', { synced, errors }, requestError);
   },
 };

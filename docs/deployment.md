@@ -8,11 +8,10 @@ value is missing or invalid.
 | Name | Required | Default | Purpose |
 |---|---|---|---|
 | `DATABASE_URL` | yes | — | PostgreSQL for the app and the Prisma CLI |
-| `API_FOOTBALL_KEY` | yes | — | Sent as the `x-apisports-key` header |
-| `API_FOOTBALL_BASE_URL` | no | `https://v3.football.api-sports.io` | API-Football base URL |
+| `FOOTBALL_DATA_API_KEY` | yes | none | football-data.org key, sent as the `X-Auth-Token` header. [Free registration](https://www.football-data.org/client/register) |
+| `FOOTBALL_DATA_BASE_URL` | no | `https://api.football-data.org/v4` | football-data.org base URL |
 | `REDIS_URL` | no | `redis://localhost:6379` | Cache, rate limits and BullMQ |
-| `SYNC_LEAGUE_IDS` | no | `39,140,2` | League ids to sync. Empty syncs nothing |
-| `SYNC_SEASON` | no | `2024` | Season for team and fixture sync; the free plan serves 2022–2024 |
+| `SYNC_LEAGUE_IDS` | no | `2021,2014,2001` | football-data.org competition ids to sync. Empty syncs nothing |
 | `PORT` | no | `3000` | HTTP port |
 | `NODE_ENV` | no | `development` | `development`, `production` or `test` |
 | `LOG_LEVEL` | no | `info` | Pino level |
@@ -41,5 +40,16 @@ npm run admin:create-key -- "Production admin"   # after migrations; prints the 
 ## Railway
 
 The public deployment runs the Docker image on Railway with managed Postgres and Redis. Idle Railway Postgres
-can sleep; see the database outage handling in [api.md](api.md). Watch the API-Football quota when you run
-more than one environment against the same key: each one runs its own schedulers.
+can sleep; see the database outage handling in [api.md](api.md). Watch the football-data.org limit of
+10 requests a minute when you run more than one environment against the same key: each one runs its own schedulers.
+
+After a deployment, `GET /api/v1/status` shows whether each sync worked and when. The first sync of an empty
+database starts by itself.
+
+### Upgrading a database synced from API-Football
+
+The two providers use different ids. The migration `20261229120100_switch_to_football_data_ids` gives the
+Premier League, La Liga and Champions League rows their new ids and clears the old ids of teams, players and
+matches. It deletes nothing, so teams and matches synced from the old provider stay as separate rows. Set
+`FOOTBALL_DATA_API_KEY` before deploying: the process does not start without it. If `SYNC_LEAGUE_IDS` is set,
+replace its ids too. `API_FOOTBALL_KEY`, `API_FOOTBALL_BASE_URL` and `SYNC_SEASON` are no longer read.

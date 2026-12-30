@@ -1,100 +1,79 @@
-import { apiFootball, isApiFootballAuthOrQuotaError } from '../integrations/apiFootball.js';
+import {
+  footballData,
+  isFootballDataRefusal,
+  type FootballDataCompetition,
+} from '../integrations/footballData.js';
 import { leagueRepository } from '../repositories/league.repository.js';
 import { invalidateCache } from '../middleware/cache.js';
 import { config } from '../config/index.js';
 import { logger } from '../config/logger.js';
-import { type ApiFootballLeague, type ApiFootballResponse } from '../types/index.js';
+import { finishSync, SKIPPED_SYNC, type SyncResult } from './syncFailure.js';
+
+/** "2026/2027", or "2026" for a season played inside one calendar year. */
+function seasonLabel(season: FootballDataCompetition['currentSeason']): string {
+  if (!season) return 'Unknown';
+
+  const start = season.startDate.slice(0, 4);
+  const end = season.endDate.slice(0, 4);
+  return start === end ? start : `${start}/${end}`;
+}
 
 /**
  * League Sync Service.
  *
- * Fetches each watched league from API-Football and upserts it into PostgreSQL.
- * Uses `externalId` for idempotent upserts — safe to run repeatedly
- * without creating duplicates.
+ * Makes one `GET /competitions/{id}` request per id in `SYNC_LEAGUE_IDS` and upserts
+ * the league by `externalId`. An empty list makes no requests. A refusal (bad key,
+ * plan or rate limit) stops the loop.
  *
- * `SYNC_LEAGUE_IDS` limits the catalog. One `/leagues?id=` request is made
- * per configured id. An empty list skips the API entirely. A 403 or 429
- * stops the loop so the remaining ids are not requested.
- *
- * API-Football endpoint: GET /leagues?id={id}
- * Schedule: Every 24 hours (leagues rarely change mid-season)
+ * Schedule: every 24 hours.
  */
 export const syncLeaguesService = {
-  /**
-   * Sync watched leagues from API-Football.
-   *
-   * @returns Summary of sync results
-   */
-  async syncAll(): Promise<{ synced: number; errors: number }> {
+  /** @throws SyncFailedError when a league could not be fetched or none was stored. */
+  async syncAll(): Promise<SyncResult> {
     const leagueIds = config.SYNC_LEAGUE_IDS;
 
     if (leagueIds.length === 0) {
-      logger.info('Skipping league sync — SYNC_LEAGUE_IDS is empty');
-      return { synced: 0, errors: 0 };
+      logger.info('Skipping league sync: SYNC_LEAGUE_IDS is empty');
+      return SKIPPED_SYNC;
     }
 
-    logger.info({ leagueIds }, 'Starting league sync from API-Football');
+    logger.info({ leagueIds }, 'Starting league sync');
 
     let synced = 0;
     let errors = 0;
+    let requestError: unknown;
 
     for (const id of leagueIds) {
-      let response: ApiFootballResponse<ApiFootballLeague>;
+      let competition: FootballDataCompetition;
 
       try {
-        response = await apiFootball.get<ApiFootballLeague>('/leagues', { id });
+        competition = await footballData.getCompetition(id);
       } catch (err) {
         errors++;
-
-        if (isApiFootballAuthOrQuotaError(err)) {
-          logger.error(
-            { err, leagueId: id },
-            'Stopping league sync — API-Football returned 403 or 429',
-          );
-          break;
-        }
-
-        logger.error({ err, leagueId: id }, 'Failed to fetch league');
-        continue;
-      }
-
-      const item = response.response.find((entry) => entry.league.id === id);
-
-      if (!item) {
-        logger.warn({ leagueId: id }, 'SYNC_LEAGUE_IDS entry was not returned by API-Football');
-        errors++;
+        requestError = err;
+        logger.error({ err, leagueExternalId: id }, 'Failed to fetch league');
+        if (isFootballDataRefusal(err)) break;
         continue;
       }
 
       try {
-        // Find the current season for this league
-        const currentSeason = item.seasons.find((s) => s.current);
-        const seasonYear = currentSeason
-          ? `${currentSeason.year}/${currentSeason.year + 1}`
-          : 'Unknown';
-
-        await leagueRepository.upsertByExternalId(item.league.id, {
-          externalId: item.league.id,
-          name: item.league.name,
-          country: item.country.name,
-          season: seasonYear,
+        await leagueRepository.upsertByExternalId(competition.id, {
+          externalId: competition.id,
+          name: competition.name,
+          country: competition.area.name,
+          season: seasonLabel(competition.currentSeason),
         });
-
         synced++;
       } catch (err) {
-        logger.error(
-          { err, leagueId: item.league.id, leagueName: item.league.name },
-          'Failed to sync league',
-        );
         errors++;
+        logger.error({ err, leagueExternalId: id }, 'Failed to store league');
       }
     }
 
-    // Invalidate league cache after successful sync
     await invalidateCache('leagues:*');
 
-    logger.info({ total: leagueIds.length, synced, errors }, 'League sync completed');
+    logger.info({ total: leagueIds.length, synced, errors }, 'League sync finished');
 
-    return { synced, errors };
+    return finishSync('leagues', { synced, errors }, requestError);
   },
 };
