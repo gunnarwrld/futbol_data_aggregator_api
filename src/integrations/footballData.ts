@@ -14,6 +14,13 @@ import { logger } from '../config/logger.js';
 /** One hung request would hold its queue, because workers run one job at a time. */
 const REQUEST_TIMEOUT_MS = 15_000;
 
+/** Two retries keep a blip from failing the job without burning the 10 req/min plan. */
+const MAX_UPSTREAM_RETRIES = 2;
+const RETRYABLE_STATUSES: ReadonlySet<number> = new Set([500, 502, 503, 504]);
+const RETRY_BACKOFF_MS = [1_000, 3_000] as const;
+const MAX_RETRY_AFTER_MS = 10_000;
+const RETRY_JITTER_MS = 250;
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** The provider answered with an HTTP error. */
@@ -67,31 +74,85 @@ async function readJson(response: Response): Promise<unknown> {
   }
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function isTimeoutError(err: unknown): boolean {
+  return err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+}
+
+function backoffMs(attempt: number): number {
+  const base = RETRY_BACKOFF_MS[attempt] ?? 3_000;
+  return base + Math.floor(Math.random() * RETRY_JITTER_MS);
+}
+
+/** Honour Retry-After when it is a delay in seconds, but never wait past the cap. */
+function retryDelayMs(response: Response, attempt: number): number {
+  const header = response.headers.get('Retry-After');
+  if (header !== null && header.trim() !== '') {
+    const seconds = Number(header);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return Math.min(seconds * 1000, MAX_RETRY_AFTER_MS);
+    }
+  }
+  return backoffMs(attempt);
+}
+
 async function get<T>(path: string, schema: z.ZodType<T>): Promise<T> {
   logger.debug({ path }, 'football-data.org request');
 
-  const response = await fetch(`${config.FOOTBALL_DATA_BASE_URL}${path}`, {
-    headers: { 'X-Auth-Token': config.FOOTBALL_DATA_API_KEY },
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
-  const body = await readJson(response);
+  for (let attempt = 0; attempt <= MAX_UPSTREAM_RETRIES; attempt += 1) {
+    try {
+      const response = await fetch(`${config.FOOTBALL_DATA_BASE_URL}${path}`, {
+        headers: { 'X-Auth-Token': config.FOOTBALL_DATA_API_KEY },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      const body = await readJson(response);
 
-  if (!response.ok) {
-    const reason = errorBodySchema.safeParse(body).data?.message;
-    logger.error({ path, status: response.status, reason }, 'football-data.org request failed');
-    throw new FootballDataRequestError(response.status, reason);
+      if (!response.ok) {
+        const reason = errorBodySchema.safeParse(body).data?.message;
+        if (RETRYABLE_STATUSES.has(response.status) && attempt < MAX_UPSTREAM_RETRIES) {
+          logger.warn(
+            { path, status: response.status, attempt: attempt + 1 },
+            'Retrying football-data.org request',
+          );
+          await sleep(retryDelayMs(response, attempt));
+          continue;
+        }
+        logger.error({ path, status: response.status, reason }, 'football-data.org request failed');
+        throw new FootballDataRequestError(response.status, reason);
+      }
+
+      const parsed = schema.safeParse(body);
+      if (!parsed.success) {
+        logger.error(
+          { path, issues: parsed.error.issues },
+          'football-data.org sent an unexpected body',
+        );
+        throw new FootballDataResponseError(path);
+      }
+
+      return parsed.data;
+    } catch (err) {
+      if (err instanceof FootballDataRequestError || err instanceof FootballDataResponseError) {
+        throw err;
+      }
+      if (isTimeoutError(err) && attempt < MAX_UPSTREAM_RETRIES) {
+        logger.warn(
+          { path, attempt: attempt + 1 },
+          'Retrying football-data.org request after timeout',
+        );
+        await sleep(backoffMs(attempt));
+        continue;
+      }
+      throw err;
+    }
   }
 
-  const parsed = schema.safeParse(body);
-  if (!parsed.success) {
-    logger.error(
-      { path, issues: parsed.error.issues },
-      'football-data.org sent an unexpected body',
-    );
-    throw new FootballDataResponseError(path);
-  }
-
-  return parsed.data;
+  throw new FootballDataRequestError(503);
 }
 
 function utcDay(date: Date): string {

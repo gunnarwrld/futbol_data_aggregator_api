@@ -23,7 +23,8 @@ The free plan allows 10 requests a minute. With the default three leagues (`2021
 La Liga, Champions League) the catalog jobs make 3 (leagues) + 3 (teams) + 4 × 3 (matches) = 18 requests a day,
 and the live job makes at most one every 5 minutes. If the leagues, matches and live jobs ever start in the same
 minute, that is 7 requests. These are calculations from the schedule, not measured figures, and the app does not
-count requests. Every extra league adds one request to each catalog job.
+count requests. A retry after HTTP 500, 502, 503, 504 or a timeout is another request against the same
+minute budget. Every extra league adds one request to each catalog job.
 
 ## What is stored
 
@@ -60,7 +61,7 @@ A sync that did not get its data fails its job and is recorded in the `SyncStatu
 | `lastError` | Meaning | Retries |
 |---|---|---|
 | `PROVIDER_REFUSED` | HTTP 400 (how the provider answers an invalid key), 401, 403 or 429 | none; the next scheduled run asks again |
-| `PROVIDER_ERROR` | Any other failed request: HTTP 5xx, a timeout after 15 seconds, an unexpected body | up to three attempts, backoff from 5 seconds |
+| `PROVIDER_ERROR` | Any other failed request: HTTP 5xx, a timeout after 15 seconds, an unexpected body | the client retries 500, 502, 503, 504 and timeouts at most twice, then the job may retry |
 | `NOTHING_STORED` | The provider answered, but no row could be stored | the same |
 | `INTERNAL_ERROR` | Anything else, for example the database was down | the same |
 

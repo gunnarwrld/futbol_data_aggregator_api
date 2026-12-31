@@ -92,10 +92,26 @@ describe('footballData client', () => {
     expect(isFootballDataRefusal(err)).toBe(true);
   });
 
-  it.each([404, 500, 503])('does not treat HTTP %i as a refusal', async (status) => {
-    respond('<html>not json</html>', status);
+  it('does not treat HTTP 404 as a refusal', async () => {
+    respond('<html>not json</html>', 404);
 
     const err: unknown = await footballData.getTeams(2021).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(FootballDataRequestError);
+    expect((err as Error).message).toBe('football-data.org answered HTTP 404');
+    expect(isFootballDataRefusal(err)).toBe(false);
+  });
+
+  it.each([500, 503])('does not treat HTTP %i as a refusal', async (status) => {
+    vi.useFakeTimers();
+    respond('<html>not json</html>', status);
+    respond('<html>not json</html>', status);
+    respond('<html>not json</html>', status);
+
+    const pending = footballData.getTeams(2021).catch((e: unknown) => e);
+    await vi.runAllTimersAsync();
+    const err: unknown = await pending;
+    vi.useRealTimers();
 
     expect(err).toBeInstanceOf(FootballDataRequestError);
     expect((err as Error).message).toBe(`football-data.org answered HTTP ${status}`);
@@ -108,6 +124,93 @@ describe('footballData client', () => {
 
     await expect(footballData.getMatches(2021)).rejects.toBeInstanceOf(FootballDataResponseError);
     await expect(footballData.getMatches(2021)).rejects.toBeInstanceOf(FootballDataResponseError);
+  });
+
+  describe('bounded retry', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    async function settle<T>(promise: Promise<T>): Promise<T> {
+      const pending = promise.then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      if (!result.ok) throw result.error;
+      return result.value;
+    }
+
+    it('returns data after two 503 answers and a 200', async () => {
+      respond({ message: 'unavailable' }, 503);
+      respond({ message: 'unavailable' }, 503);
+      respond({ teams: [{ id: 57 }] });
+
+      await expect(settle(footballData.getTeams(2021))).resolves.toEqual([{ id: 57 }]);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('throws after three 503 answers', async () => {
+      respond({ message: 'unavailable' }, 503);
+      respond({ message: 'unavailable' }, 503);
+      respond({ message: 'unavailable' }, 503);
+
+      const err: unknown = await settle(footballData.getTeams(2021)).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(FootballDataRequestError);
+      expect((err as FootballDataRequestError).status).toBe(503);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it.each([500, 502, 504])('retries HTTP %i', async (status) => {
+      respond('<html>bad gateway</html>', status);
+      respond({ teams: [] });
+
+      await expect(settle(footballData.getTeams(2021))).resolves.toEqual([]);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([400, 401, 403, 404, 429])('never retries HTTP %i', async (status) => {
+      respond({ message: 'no' }, status);
+
+      const err: unknown = await settle(footballData.getTeams(2021)).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(FootballDataRequestError);
+      expect((err as FootballDataRequestError).status).toBe(status);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('retries a timeout and then returns data', async () => {
+      const timeout = new Error('The operation was aborted due to timeout');
+      timeout.name = 'TimeoutError';
+      fetchMock.mockRejectedValueOnce(timeout);
+      respond({ teams: [{ id: 57 }] });
+
+      await expect(settle(footballData.getTeams(2021))).resolves.toEqual([{ id: 57 }]);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('waits for Retry-After but not longer than the cap', async () => {
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ message: 'unavailable' }), {
+          status: 503,
+          headers: { 'Retry-After': '120' },
+        }),
+      );
+      respond({ teams: [] });
+
+      const pending = footballData.getTeams(2021);
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(pending).resolves.toEqual([]);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('never puts the token in an error or a log line', async () => {
