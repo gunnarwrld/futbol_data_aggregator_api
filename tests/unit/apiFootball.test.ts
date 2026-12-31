@@ -24,6 +24,7 @@ function jsonResponse(
     ok: init?.ok ?? true,
     status: init?.status ?? 200,
     statusText: init?.statusText ?? 'OK',
+    headers: new Headers(),
     json: async () => body,
   } as Response;
 }
@@ -92,6 +93,7 @@ describe('apiFootball', () => {
       ok: false,
       status: 403,
       statusText: 'Forbidden',
+      headers: new Headers(),
       text: async () => body,
     });
 
@@ -252,6 +254,7 @@ describe('apiFootball resilience', () => {
           ok: true,
           status: 200,
           statusText: 'OK',
+          headers: new Headers(),
           json: () => hangingFetch('', init),
         } as unknown as Response),
       );
