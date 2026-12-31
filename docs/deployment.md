@@ -45,6 +45,10 @@ The public deployment runs the Docker image on Railway with managed Postgres and
 can sleep; see the database outage handling in [api.md](api.md). Watch the football-data.org limit of
 10 requests a minute when you run more than one environment against the same key: each one runs its own schedulers.
 
+The migration `20261231190000_honest_match_statuses` turns `Match.status` into an enum and allows null
+scores. It keeps every row. `LIVE` stays valid so the previous program can still write during a rolling
+deploy. Unplayed `SCHEDULED` rows stored as 0-0 become null scores. A finished 0-0 stays 0-0.
+
 After a deployment, `GET /api/v1/status` shows whether each sync worked and when. The first sync of an empty
 database starts by itself.
 

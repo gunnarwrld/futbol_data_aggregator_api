@@ -137,8 +137,8 @@ Husky runs `npm test` before each commit and Commitlint checks each message.
 - football-data.org's free plan delays scores and has no goals, cards or line-ups, so the sync fills no match
   events or players. Its limit is 10 requests a minute. The app does not count requests itself; it limits them
   by design and stops on a refusal.
-- `Match.status` has three values, so a cancelled match is stored as `FINISHED` and a postponed one as
-  `SCHEDULED`.
+- `Match.status` stores the football-data.org status. Older rows may still be `LIVE`. A match with no score
+  yet has `homeScore` and `awayScore` null.
 - The Railway Postgres sleeps when idle, so the first request after a pause can be slow or return a 503.
 - Socket.io allows any origin, and no test covers a real client connection.
 - The single-run guarantee across several API instances comes from BullMQ's Redis-backed schedulers; no

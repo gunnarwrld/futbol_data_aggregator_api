@@ -13,7 +13,7 @@ All routes except `/health` live under `/api/v1`. List responses are
 | `GET` | `/api/v1/status` | optional key | Data source and the last result of each sync job. Not cached |
 | `GET` | `/api/v1/leagues`, `/teams`, `/matches`, `/players` | optional key | Paginated: `page`, `limit` (default 20, max 100), `sortBy`, `sortOrder` |
 | `GET` | `/api/v1/{resource}/:id` | optional key | Detail; a match includes its league, teams and events |
-| `GET` | `/api/v1/matches/live` | optional key | Matches with status `LIVE`, `IN_PLAY` or `PAUSED` |
+| `GET` | `/api/v1/matches/live` | optional key | Matches with status `LIVE`, `IN_PLAY`, `PAUSED`, `EXTRA_TIME`, `PENALTY_SHOOTOUT` or `SUSPENDED` |
 | `POST` | `/api/v1/{resource}` | any valid key | Create |
 | `PUT`, `DELETE` | `/api/v1/{resource}/:id` | any valid key | Update, delete |
 | `POST` | `/api/v1/api-keys` | admin key | Create a key; also limited to 10 requests a minute per IP |
@@ -22,6 +22,10 @@ All routes except `/health` live under `/api/v1`. List responses are
 
 List filters: leagues `country`, `season`; teams `name`; matches `leagueId`, `teamId`, `status`,
 `startDate`, `endDate`; players `teamId`, `position`.
+
+Match `status` is one of `SCHEDULED`, `TIMED`, `LIVE`, `IN_PLAY`, `PAUSED`, `EXTRA_TIME`,
+`PENALTY_SHOOTOUT`, `SUSPENDED`, `POSTPONED`, `CANCELLED`, `AWARDED`, `FINISHED`. `LIVE` remains for
+older rows. `homeScore` and `awayScore` are `null` when the match has no score yet.
 
 ## Data status
 
@@ -119,9 +123,9 @@ Socket.io listens on path `/api/v1/realtime` (any origin is allowed).
 | `subscribe:live-matches` / `unsubscribe:live-matches` | join or leave room `live-matches` |
 
 The live sync job emits `match:update` with `{ matchId, homeScore, awayScore, status }` to both rooms when the
-score or status of a match changes, including when it finishes. The job runs every 5 minutes and the provider's
-free plan delays scores, so this follows a match but is not a real-time feed. Goals and cards are not sent: the
-free plan does not include them.
+score or status of a match changes, including when it finishes. `homeScore` and `awayScore` may be `null`.
+The job runs every 5 minutes and the provider's free plan delays scores, so this follows a match but is not a
+real-time feed. Goals and cards are not sent: the free plan does not include them.
 
 ```javascript
 import { io } from "socket.io-client";

@@ -30,12 +30,13 @@ minute budget. Every extra league adds one request to each catalog job.
 
 | Provider value | Stored as |
 |---|---|
-| `SCHEDULED`, `TIMED`, `POSTPONED`, or an unknown status | `SCHEDULED` |
-| `IN_PLAY`, `PAUSED`, `EXTRA_TIME`, `PENALTY_SHOOTOUT`, `SUSPENDED` | `LIVE` |
-| `FINISHED`, `AWARDED`, `CANCELLED` | `FINISHED` |
+| `SCHEDULED`, `TIMED`, `IN_PLAY`, `PAUSED`, `EXTRA_TIME`, `PENALTY_SHOOTOUT`, `SUSPENDED`, `POSTPONED`, `CANCELLED`, `AWARDED`, `FINISHED` | the same status |
+| an unknown status | skipped, counted in `errors` |
 | `score.fullTime` minus `score.penalties` | `homeScore`, `awayScore` |
+| a missing `score.fullTime` | `null` |
 
 The provider counts shoot-out goals in `fullTime`, so a 1-1 draw decided on penalties is stored as 1-1.
+Older rows may still have status `LIVE` from the previous mapping.
 A knockout match is stored once both teams are known. The free plan has no goals, cards or line-ups, so the
 sync does not create `MatchEvent` or `Player` rows.
 
@@ -46,12 +47,14 @@ sync does not create `MatchEvent` or `Player` rows.
 - `SYNC_LEAGUE_IDS` is empty;
 - a backoff window is open;
 - none of the watched leagues are stored yet (30-minute backoff);
-- no watched match is `LIVE` or `SCHEDULED` between 15 minutes before kickoff and 3 hours after
-  (10-minute backoff).
+- no watched match is `LIVE`, `IN_PLAY`, `PAUSED`, `EXTRA_TIME`, `PENALTY_SHOOTOUT`, `SUSPENDED`,
+  `SCHEDULED` or `TIMED` between 15 minutes before kickoff and 3 hours after (10-minute backoff).
+  A `POSTPONED` match does not qualify.
 
 An answer with no live match also sets the 10-minute backoff, and a refusal sets a 60-minute one. A match is
-closed with the final score the provider reports. A `LIVE` row whose kickoff is older than 3 hours is marked
-`FINISHED` locally, so it cannot keep triggering requests.
+closed with the final score the provider reports. A `LIVE`, `IN_PLAY`, `EXTRA_TIME` or `PENALTY_SHOOTOUT`
+row whose kickoff is older than 3 hours is marked `FINISHED` locally, so it cannot keep triggering requests.
+A `PAUSED` or `SUSPENDED` row is left for the 6-hour match sync.
 
 ## Errors and retries
 

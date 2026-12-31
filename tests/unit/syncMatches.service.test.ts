@@ -161,6 +161,16 @@ describe('syncMatchesService', () => {
     await expect(syncMatchesService.syncAll()).rejects.toMatchObject({ code: 'NOTHING_STORED' });
   });
 
+  it('skips a match with an unknown status and stores the valid one', async () => {
+    vi.mocked(footballData.getMatches).mockResolvedValue([
+      providerMatch({ id: 1, status: 'SOMETHING_NEW' }),
+      providerMatch({ id: 2, status: 'FINISHED', score: [2, 1] }),
+    ]);
+
+    await expect(syncMatchesService.syncAll()).resolves.toMatchObject({ synced: 1, errors: 1 });
+    expect(upsertedIds()).toEqual([2]);
+  });
+
   it('stops at a refusal', async () => {
     vi.mocked(prisma.league.findMany).mockResolvedValue([
       { id: 'league-1', externalId: 2021 },

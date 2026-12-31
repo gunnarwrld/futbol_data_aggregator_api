@@ -46,6 +46,21 @@ model Player {
   @@index([teamId])
 }
 
+enum MatchStatus {
+  SCHEDULED
+  TIMED
+  LIVE // Kept so rows and writes from the previous program stay valid
+  IN_PLAY
+  PAUSED
+  EXTRA_TIME
+  PENALTY_SHOOTOUT
+  SUSPENDED
+  POSTPONED
+  CANCELLED
+  AWARDED
+  FINISHED
+}
+
 model Match {
   id          String       @id @default(uuid())
   externalId  Int?         @unique // football-data.org id, used by the sync jobs
@@ -53,9 +68,9 @@ model Match {
   homeTeamId  String
   awayTeamId  String
   matchDate   DateTime     // Used by cron worker to trigger live polling
-  status      String       // 'SCHEDULED', 'LIVE', 'FINISHED'
-  homeScore   Int          @default(0)
-  awayScore   Int          @default(0)
+  status      MatchStatus
+  homeScore   Int?         @default(0) // null when the match has no score yet
+  awayScore   Int?         @default(0)
   league      League       @relation(fields: [leagueId], references: [id])
   homeTeam    Team         @relation("HomeTeam", fields: [homeTeamId], references: [id])
   awayTeam    Team         @relation("AwayTeam", fields: [awayTeamId], references: [id])

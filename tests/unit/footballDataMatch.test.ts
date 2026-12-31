@@ -19,26 +19,29 @@ describe('parseProviderMatch', () => {
   });
 
   it.each([
-    ['SCHEDULED', 'SCHEDULED'],
-    ['TIMED', 'SCHEDULED'],
-    ['POSTPONED', 'SCHEDULED'],
-    ['IN_PLAY', 'LIVE'],
-    ['PAUSED', 'LIVE'],
-    ['EXTRA_TIME', 'LIVE'],
-    ['PENALTY_SHOOTOUT', 'LIVE'],
-    ['SUSPENDED', 'LIVE'],
-    ['FINISHED', 'FINISHED'],
-    ['AWARDED', 'FINISHED'],
-    ['CANCELLED', 'FINISHED'],
-    ['SOMETHING_NEW', 'SCHEDULED'],
-  ])('maps status %s to %s', (provider, stored) => {
-    expect(parseProviderMatch(providerMatch({ status: provider }))?.status).toBe(stored);
+    'SCHEDULED',
+    'TIMED',
+    'POSTPONED',
+    'IN_PLAY',
+    'PAUSED',
+    'EXTRA_TIME',
+    'PENALTY_SHOOTOUT',
+    'SUSPENDED',
+    'FINISHED',
+    'AWARDED',
+    'CANCELLED',
+  ])('keeps football-data.org status %s', (status) => {
+    expect(parseProviderMatch(providerMatch({ status }))?.status).toBe(status);
   });
 
-  it('stores a match without a score yet as 0-0', () => {
+  it('returns null for a status that is not in the provider set', () => {
+    expect(parseProviderMatch(providerMatch({ status: 'SOMETHING_NEW' }))).toBeNull();
+  });
+
+  it('stores a match without a score yet as null', () => {
     const match = parseProviderMatch(providerMatch({ status: 'TIMED', score: [null, null] }));
 
-    expect(match).toMatchObject({ homeScore: 0, awayScore: 0 });
+    expect(match).toMatchObject({ homeScore: null, awayScore: null });
   });
 
   it('leaves the shoot-out goals out of the score', () => {

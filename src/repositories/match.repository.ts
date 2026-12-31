@@ -1,6 +1,7 @@
 import { prisma } from '../config/database.js';
 import { type PaginationOptions, type PaginatedResult } from '../types/index.js';
-import { type Match, type Prisma } from '@prisma/client';
+import { type Match, type MatchStatus, type Prisma } from '@prisma/client';
+import { LIVE_LIST_STATUSES } from '../integrations/footballDataMatch.js';
 
 export const matchRepository = {
   async findAll(
@@ -16,7 +17,7 @@ export const matchRepository = {
     const where: Prisma.MatchWhereInput = {};
 
     if (filters?.leagueId) where.leagueId = filters.leagueId;
-    if (filters?.status) where.status = filters.status;
+    if (filters?.status) where.status = filters.status as MatchStatus;
 
     if (filters?.teamId) {
       where.OR = [{ homeTeamId: filters.teamId }, { awayTeamId: filters.teamId }];
@@ -54,8 +55,7 @@ export const matchRepository = {
   async findLiveMatches(): Promise<Match[]> {
     return prisma.match.findMany({
       where: {
-        // The sync stores LIVE. The other two can only come from a manual create or update.
-        status: { in: ['LIVE', 'IN_PLAY', 'PAUSED'] },
+        status: { in: LIVE_LIST_STATUSES },
       },
       orderBy: { matchDate: 'desc' },
       include: {

@@ -1,3 +1,4 @@
+import { type MatchStatus } from '@prisma/client';
 import { prisma } from '../../src/config/database.js';
 import { apiKeyService } from '../../src/services/apiKey.service.js';
 
@@ -64,10 +65,10 @@ export async function createMatch(input: {
   leagueId: string;
   homeTeamId: string;
   awayTeamId: string;
-  status?: string;
+  status?: MatchStatus;
   matchDate?: Date;
-  homeScore?: number;
-  awayScore?: number;
+  homeScore?: number | null;
+  awayScore?: number | null;
 }): Promise<{ id: string }> {
   return prisma.match.create({
     data: {
@@ -76,8 +77,8 @@ export async function createMatch(input: {
       awayTeamId: input.awayTeamId,
       status: input.status ?? 'SCHEDULED',
       matchDate: input.matchDate ?? new Date('2026-05-01T15:00:00.000Z'),
-      homeScore: input.homeScore ?? 0,
-      awayScore: input.awayScore ?? 0,
+      homeScore: input.homeScore === undefined ? 0 : input.homeScore,
+      awayScore: input.awayScore === undefined ? 0 : input.awayScore,
     },
   });
 }

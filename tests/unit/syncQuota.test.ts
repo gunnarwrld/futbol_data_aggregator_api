@@ -167,7 +167,18 @@ describe('sync quota', () => {
       expect(prisma.match.findFirst).toHaveBeenCalledWith({
         where: {
           leagueId: { in: ['league-1'] },
-          status: { in: ['LIVE', 'SCHEDULED'] },
+          status: {
+            in: [
+              'LIVE',
+              'IN_PLAY',
+              'PAUSED',
+              'EXTRA_TIME',
+              'PENALTY_SHOOTOUT',
+              'SUSPENDED',
+              'SCHEDULED',
+              'TIMED',
+            ],
+          },
           matchDate: {
             gte: new Date('2026-12-29T22:30:00Z'),
             lte: new Date('2026-12-30T01:45:00Z'),
@@ -175,6 +186,32 @@ describe('sync quota', () => {
         },
         select: { id: true },
       });
+      expect(requestCount()).toBe(0);
+    });
+
+    it('does not poll when the only match in the window is POSTPONED', async () => {
+      vi.mocked(prisma.match.findFirst).mockResolvedValue(null);
+
+      await expect(syncLiveMatchesService.syncLive()).resolves.toEqual(SKIPPED);
+
+      expect(prisma.match.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            status: {
+              in: [
+                'LIVE',
+                'IN_PLAY',
+                'PAUSED',
+                'EXTRA_TIME',
+                'PENALTY_SHOOTOUT',
+                'SUSPENDED',
+                'SCHEDULED',
+                'TIMED',
+              ],
+            },
+          }),
+        }),
+      );
       expect(requestCount()).toBe(0);
     });
 
@@ -187,7 +224,7 @@ describe('sync quota', () => {
       expect(prisma.match.updateMany).toHaveBeenCalledWith({
         where: {
           leagueId: { in: ['league-1'] },
-          status: 'LIVE',
+          status: { in: ['LIVE', 'IN_PLAY', 'EXTRA_TIME', 'PENALTY_SHOOTOUT'] },
           matchDate: { lt: new Date(NOW.getTime() - LIVE_KICKOFF_LOOKBACK_MS) },
         },
         data: { status: 'FINISHED' },
