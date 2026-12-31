@@ -110,7 +110,9 @@ npm run dev                 # API, Socket.io and BullMQ workers together
 The API boots with a placeholder key, but sync jobs fail until you use a real one:
 [register for a free football-data.org key](https://www.football-data.org/client/register). With a real key an
 empty database starts to fill right after startup. Environment variables, the first admin key and the Railway
-setup are in [docs/deployment.md](docs/deployment.md).
+setup are in [docs/deployment.md](docs/deployment.md). `TRUST_PROXY_HOPS` defaults to `0`, so a forged
+`X-Forwarded-For` cannot pick a new anonymous rate-limit bucket. Set it to the real hop count only behind a
+trusted proxy.
 
 ## Tests and CI
 

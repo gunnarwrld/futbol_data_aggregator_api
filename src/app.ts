@@ -9,6 +9,7 @@ import { slidingWindowRateLimiter } from './middleware/slidingWindowRateLimiter.
 import { errorHandler } from './middleware/errorHandler.js';
 import { apiRouter } from './routes/index.js';
 import { AppError } from './utils/AppError.js';
+import { config } from './config/index.js';
 
 /**
  * Express application factory.
@@ -31,6 +32,9 @@ import { AppError } from './utils/AppError.js';
  */
 const app = express();
 
+// Hop count only. `true` would trust every X-Forwarded-For value a client sends.
+app.set('trust proxy', config.TRUST_PROXY_HOPS);
+
 /* ── 1. Security Headers ─────────────────────────────────── */
 app.use(helmet());
 
@@ -38,7 +42,6 @@ app.use(helmet());
 app.use(
   cors({
     origin: true,
-    credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Api-Key'],
     maxAge: 86400, // 24 hours

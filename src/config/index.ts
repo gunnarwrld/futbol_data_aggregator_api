@@ -33,6 +33,12 @@ const envSchema = z.object({
   /* ── Rate Limiting ─────────────────────────────────────── */
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(900_000),
   RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(100),
+  /**
+   * How many reverse-proxy hops to trust when reading the client IP.
+   * 0 ignores X-Forwarded-For. Never set this from a boolean true: a client
+   * could then spoof the header and take a new rate-limit bucket.
+   */
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
 
   /* ── Logging ───────────────────────────────────────────── */
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),

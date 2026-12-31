@@ -84,6 +84,10 @@ adds `Retry-After` and code `RATE_LIMIT_EXCEEDED`. A rejected request is removed
 fails, the limiter lets the request through. `RATE_LIMIT_WINDOW_MS` and `RATE_LIMIT_MAX_REQUESTS` only
 configure an unmounted `express-rate-limit` limiter and do not change these limits.
 
+Anonymous clients are keyed by `req.ip`. `TRUST_PROXY_HOPS` (0 to 5, default 0) is the Express hop count.
+With `0`, `X-Forwarded-For` is ignored. With `1`, only the last hop counts. Do not set trust proxy to
+`true`: a client could spoof the header and take a new bucket.
+
 ## Cache
 
 | Route | TTL |
