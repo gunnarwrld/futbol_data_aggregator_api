@@ -9,6 +9,7 @@ All routes except `/health` live under `/api/v1`. List responses are
 | Method | Path | Auth | Notes |
 |---|---|---|---|
 | `GET` | `/health` | none | Liveness. Not authenticated or rate limited |
+| `GET` | `/metrics` | `METRICS_TOKEN` bearer | Prometheus text. 404 when the token is unset; 401 without a matching bearer |
 | `GET` | `/api/v1/status` | optional key | Data source and the last result of each sync job. Not cached |
 | `GET` | `/api/v1/leagues`, `/teams`, `/matches`, `/players` | optional key | Paginated: `page`, `limit` (default 20, max 100), `sortBy`, `sortOrder` |
 | `GET` | `/api/v1/{resource}/:id` | optional key | Detail; a match includes its league, teams and events |

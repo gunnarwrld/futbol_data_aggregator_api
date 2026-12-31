@@ -4,6 +4,7 @@ import { invalidateCache } from '../middleware/cache.js';
 import { config } from '../config/index.js';
 import { logger } from '../config/logger.js';
 import { prisma } from '../config/database.js';
+import { observeLiveSyncSkip } from '../config/metrics.js';
 import { getSocketIO } from '../config/socket.js';
 import {
   LIVE_EMPTY_CATALOG_BACKOFF_MS,
@@ -100,11 +101,13 @@ export const syncLiveMatchesService = {
     const leagueIds = config.SYNC_LEAGUE_IDS;
 
     if (leagueIds.length === 0) {
+      observeLiveSyncSkip('empty_ids');
       logger.info('Skipping live match sync: SYNC_LEAGUE_IDS is empty');
       return SKIPPED_SYNC;
     }
 
     if (livePollGate.shouldSkip()) {
+      observeLiveSyncSkip('backoff');
       logger.debug('Skipping live match sync: backoff window');
       return SKIPPED_SYNC;
     }
@@ -115,6 +118,7 @@ export const syncLiveMatchesService = {
     });
 
     if (leagues.length === 0) {
+      observeLiveSyncSkip('no_leagues');
       livePollGate.backoff(LIVE_EMPTY_CATALOG_BACKOFF_MS);
       logger.info('Skipping live match sync: watched leagues are not in the database');
       return SKIPPED_SYNC;
@@ -152,6 +156,7 @@ export const syncLiveMatchesService = {
     });
 
     if (!candidate) {
+      observeLiveSyncSkip('no_candidate');
       livePollGate.backoff(LIVE_IDLE_BACKOFF_MS);
       logger.debug('Skipping live match sync: no watched match is live or about to start');
       return SKIPPED_SYNC;

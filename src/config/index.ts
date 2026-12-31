@@ -40,6 +40,11 @@ const envSchema = z.object({
    */
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(0),
 
+  /**
+   * Bearer token for GET /metrics. Unset keeps the route closed with 404.
+   */
+  METRICS_TOKEN: z.string().optional(),
+
   /* ── Logging ───────────────────────────────────────────── */
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
 });

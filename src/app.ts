@@ -10,6 +10,7 @@ import { errorHandler } from './middleware/errorHandler.js';
 import { apiRouter } from './routes/index.js';
 import { AppError } from './utils/AppError.js';
 import { config } from './config/index.js';
+import { httpMetricsMiddleware, metricsHandler } from './config/metrics.js';
 
 /**
  * Express application factory.
@@ -55,6 +56,8 @@ app.use(compression());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
+app.use(httpMetricsMiddleware);
+
 /* ── 5. Request Logging ──────────────────────────────────── */
 app.use(
   pinoHttp.default({
@@ -92,6 +95,11 @@ app.get('/health', (_req, res) => {
       uptime: process.uptime(),
     },
   });
+});
+
+// Closed unless METRICS_TOKEN is set. Kept off the anonymous rate limit like /health.
+app.get('/metrics', (req, res, next) => {
+  metricsHandler(req, res).catch(next);
 });
 
 /* ── 7. API Key Authentication ───────────────────────────── */

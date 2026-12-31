@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { config } from '../config/index.js';
 import { logger } from '../config/logger.js';
+import { observeFootballDataFailure, observeFootballDataResponse } from '../config/metrics.js';
 
 /**
  * football-data.org v4 client.
@@ -105,11 +106,14 @@ async function get<T>(path: string, schema: z.ZodType<T>): Promise<T> {
   logger.debug({ path }, 'football-data.org request');
 
   for (let attempt = 0; attempt <= MAX_UPSTREAM_RETRIES; attempt += 1) {
+    const started = process.hrtime.bigint();
     try {
       const response = await fetch(`${config.FOOTBALL_DATA_BASE_URL}${path}`, {
         headers: { 'X-Auth-Token': config.FOOTBALL_DATA_API_KEY },
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
+      const durationSeconds = Number(process.hrtime.bigint() - started) / 1e9;
+      observeFootballDataResponse(path, response.status, durationSeconds, response.headers);
       const body = await readJson(response);
 
       if (!response.ok) {
@@ -140,6 +144,8 @@ async function get<T>(path: string, schema: z.ZodType<T>): Promise<T> {
       if (err instanceof FootballDataRequestError || err instanceof FootballDataResponseError) {
         throw err;
       }
+      const durationSeconds = Number(process.hrtime.bigint() - started) / 1e9;
+      observeFootballDataFailure(path, durationSeconds);
       if (isTimeoutError(err) && attempt < MAX_UPSTREAM_RETRIES) {
         logger.warn(
           { path, attempt: attempt + 1 },
