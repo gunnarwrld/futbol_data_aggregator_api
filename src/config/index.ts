@@ -67,6 +67,16 @@ const envSchema = z.object({
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(900_000),
   RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(100),
 
+  /* ── Metrics ───────────────────────────────────────────── */
+  /**
+   * Bearer token for `GET /metrics`, at least 32 characters. Unset or blank
+   * disables the endpoint (404), so nothing is exposed by default.
+   */
+  METRICS_TOKEN: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.string().trim().min(32).optional(),
+  ),
+
   /* ── Logging ───────────────────────────────────────────── */
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
 });

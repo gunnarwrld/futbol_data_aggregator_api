@@ -1,6 +1,12 @@
 import { type z } from 'zod';
 import { config } from '../config/index.js';
 import { logger } from '../config/logger.js';
+import {
+  apiFootballEndpointLabel,
+  apiFootballRequestDurationSeconds,
+  apiFootballRequestsTotal,
+  recordApiFootballQuota,
+} from '../config/metrics.js';
 import { type ApiFootballResponse } from '../types/index.js';
 import { apiFootballEnvelopeSchema } from './apiFootball.schemas.js';
 
@@ -262,42 +268,63 @@ async function request(
 
 /**
  * One upstream request. The timeout covers both the response and the body read.
+ *
+ * Every attempt is a real request against the quota, so each one is timed
+ * and counted under its outcome: the HTTP status, `timeout` or
+ * `network_error`. Quota headers are read from every response, errors too.
  */
 async function attemptRequest(endpoint: string, url: string): Promise<AttemptResult> {
   const timeoutMs = config.API_FOOTBALL_TIMEOUT_MS;
   const signal = AbortSignal.timeout(timeoutMs);
-
-  let response: Response;
-  try {
-    response = await fetch(url, { method: 'GET', headers: apiFootball.headers, signal });
-  } catch (err) {
-    // Network errors other than the timeout are not retried.
-    if (!signal.aborted) throw err;
-    return timedOut(timeoutMs, err);
-  }
-
-  if (!response.ok) {
-    const retryable = RETRYABLE_STATUSES.has(response.status);
-    return {
-      ok: false,
-      error: new ApiFootballRequestError(response.status, response.statusText),
-      retryable,
-      retryAfterMs: retryable ? parseRetryAfterMs(response.headers.get('retry-after')) : undefined,
-      details: {
-        status: response.status,
-        statusText: response.statusText,
-        upstreamBody: await readErrorBody(response),
-      },
-    };
-  }
+  const labels = { endpoint: apiFootballEndpointLabel(endpoint) };
+  const endTimer = apiFootballRequestDurationSeconds.startTimer(labels);
+  let outcome = 'network_error';
 
   try {
-    return { ok: true, body: await response.json() };
-  } catch (err) {
-    if (signal.aborted) return timedOut(timeoutMs, err);
+    let response: Response;
+    try {
+      response = await fetch(url, { method: 'GET', headers: apiFootball.headers, signal });
+    } catch (err) {
+      // Network errors other than the timeout are not retried.
+      if (!signal.aborted) throw err;
+      outcome = 'timeout';
+      return timedOut(timeoutMs, err);
+    }
 
-    logger.error({ endpoint, err }, 'API-Football returned a non-JSON body');
-    throw new Error('API-Football returned a non-JSON body', { cause: err });
+    outcome = String(response.status);
+    recordApiFootballQuota(response.headers);
+
+    if (!response.ok) {
+      const retryable = RETRYABLE_STATUSES.has(response.status);
+      return {
+        ok: false,
+        error: new ApiFootballRequestError(response.status, response.statusText),
+        retryable,
+        retryAfterMs: retryable
+          ? parseRetryAfterMs(response.headers.get('retry-after'))
+          : undefined,
+        details: {
+          status: response.status,
+          statusText: response.statusText,
+          upstreamBody: await readErrorBody(response),
+        },
+      };
+    }
+
+    try {
+      return { ok: true, body: await response.json() };
+    } catch (err) {
+      if (signal.aborted) {
+        outcome = 'timeout';
+        return timedOut(timeoutMs, err);
+      }
+
+      logger.error({ endpoint, err }, 'API-Football returned a non-JSON body');
+      throw new Error('API-Football returned a non-JSON body', { cause: err });
+    }
+  } finally {
+    endTimer();
+    apiFootballRequestsTotal.inc({ ...labels, outcome });
   }
 }
 

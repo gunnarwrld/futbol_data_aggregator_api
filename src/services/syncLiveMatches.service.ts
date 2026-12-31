@@ -6,6 +6,7 @@ import {
 import { invalidateCache } from '../middleware/cache.js';
 import { config } from '../config/index.js';
 import { logger } from '../config/logger.js';
+import { liveSyncSkippedTotal } from '../config/metrics.js';
 import { prisma } from '../config/database.js';
 import { getSocketIO } from '../config/socket.js';
 import { type MatchEvent, MatchStatus } from '@prisma/client';
@@ -118,6 +119,9 @@ async function writeMatchEvent(data: Omit<MatchEvent, 'id' | 'createdAt'>): Prom
  *   window. `POSTPONED`, `CANCELLED`, `ABANDONED`, `AWARDED` and `FINISHED`
  *   matches never cause a request.
  *
+ * Each skip increments `live_sync_skipped_total` with reason `empty_ids`,
+ * `backoff`, `no_leagues` or `no_candidate`, in that order.
+ *
  * A `LIVE` row whose kickoff is older than that window is not a reason to
  * call API-Football. `syncLive` only writes fixtures still in the live feed,
  * so those rows would otherwise stay `LIVE` until the 6-hour match sync.
@@ -163,11 +167,13 @@ export const syncLiveMatchesService = {
     const leagueIds = config.SYNC_LEAGUE_IDS;
 
     if (leagueIds.length === 0) {
+      liveSyncSkippedTotal.inc({ reason: 'empty_ids' });
       logger.info('Skipping live match sync — SYNC_LEAGUE_IDS is empty');
       return { updated: 0, events: 0, errors: 0, skipped: true };
     }
 
     if (livePollGate.shouldSkip()) {
+      liveSyncSkippedTotal.inc({ reason: 'backoff' });
       logger.debug('Skipping live match sync — backoff window');
       return { updated: 0, events: 0, errors: 0, skipped: true };
     }
@@ -179,6 +185,7 @@ export const syncLiveMatchesService = {
 
     if (leagues.length === 0) {
       livePollGate.backoff(LIVE_EMPTY_CATALOG_BACKOFF_MS);
+      liveSyncSkippedTotal.inc({ reason: 'no_leagues' });
       logger.info('Skipping live match sync — watched leagues are not in the database');
       return { updated: 0, events: 0, errors: 0, skipped: true };
     }
@@ -218,6 +225,7 @@ export const syncLiveMatchesService = {
 
     if (!candidate) {
       livePollGate.backoff(LIVE_IDLE_BACKOFF_MS);
+      liveSyncSkippedTotal.inc({ reason: 'no_candidate' });
       logger.debug('Skipping live match sync — no watched match is live or about to start');
       return { updated: 0, events: 0, errors: 0, skipped: true };
     }

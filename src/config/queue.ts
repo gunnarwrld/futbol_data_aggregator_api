@@ -1,6 +1,7 @@
 import { Queue, Worker, type Job, type WorkerOptions, type QueueOptions } from 'bullmq';
 import { config } from './index.js';
 import { logger } from './logger.js';
+import { instrumentSyncJob } from './metrics.js';
 import { bullmqConnectionOptions } from './redisConnection.js';
 
 /**
@@ -82,6 +83,8 @@ export const syncLiveMatchesQueue = watchQueue(
 
 /**
  * Creates a BullMQ Worker with standardized error handling and logging.
+ * Each attempt of the processor is timed and counted in
+ * `sync_job_runs_total` and `sync_job_duration_seconds`.
  *
  * @param queueName - Name of the queue this worker processes
  * @param processor - Async function that processes each job
@@ -92,7 +95,7 @@ export function createWorker(
   processor: (job: Job) => Promise<void>,
   opts?: Partial<WorkerOptions>,
 ): Worker {
-  const worker = new Worker(queueName, processor, {
+  const worker = new Worker(queueName, instrumentSyncJob(queueName, processor), {
     connection,
     concurrency: 1, // Process one job at a time to respect rate limits
     ...opts,
