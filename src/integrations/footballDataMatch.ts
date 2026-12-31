@@ -22,6 +22,13 @@ export type MatchStatus = ProviderMatchStatus | 'LIVE';
 
 const PROVIDER_STATUS_SET = new Set<string>(PROVIDER_MATCH_STATUSES);
 
+/** Every value of `Match.status`. */
+export const MATCH_STATUSES: readonly MatchStatus[] = [...PROVIDER_MATCH_STATUSES, 'LIVE'];
+
+export function isMatchStatus(value: unknown): value is MatchStatus {
+  return MATCH_STATUSES.some((status) => status === value);
+}
+
 /** Statuses that mean a watched match may need a live poll. POSTPONED is left out. */
 export const LIVE_POLL_STATUSES: MatchStatus[] = [
   'LIVE',

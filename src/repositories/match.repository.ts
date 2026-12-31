@@ -1,7 +1,7 @@
 import { prisma } from '../config/database.js';
 import { type PaginationOptions, type PaginatedResult } from '../types/index.js';
-import { type Match, type MatchStatus, type Prisma } from '@prisma/client';
-import { LIVE_LIST_STATUSES } from '../integrations/footballDataMatch.js';
+import { type Match, type Prisma } from '@prisma/client';
+import { LIVE_LIST_STATUSES, type MatchStatus } from '../integrations/footballDataMatch.js';
 
 export const matchRepository = {
   async findAll(
@@ -9,7 +9,7 @@ export const matchRepository = {
     filters?: {
       leagueId?: string;
       teamId?: string;
-      status?: string;
+      status?: MatchStatus;
       startDate?: Date;
       endDate?: Date;
     },
@@ -17,7 +17,7 @@ export const matchRepository = {
     const where: Prisma.MatchWhereInput = {};
 
     if (filters?.leagueId) where.leagueId = filters.leagueId;
-    if (filters?.status) where.status = filters.status as MatchStatus;
+    if (filters?.status) where.status = filters.status;
 
     if (filters?.teamId) {
       where.OR = [{ homeTeamId: filters.teamId }, { awayTeamId: filters.teamId }];

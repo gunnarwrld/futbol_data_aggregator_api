@@ -153,11 +153,22 @@ export async function metricsHandler(req: Request, res: Response): Promise<void>
   res.status(200).send(await metricsRegistry.metrics());
 }
 
+/**
+ * Express clears `baseUrl` when a handler fails, which would leave `/:id` for every
+ * resource. The mount paths hold no parameters, so they are the start of the URL.
+ */
+function mountPath(req: Request, routePath: string): string {
+  const segments = (path: string): string[] => path.split('/').filter((part) => part !== '');
+  const all = segments(req.originalUrl.split('?')[0] ?? '');
+  const mounted = all.slice(0, Math.max(0, all.length - segments(routePath).length));
+  return mounted.map((part) => `/${part}`).join('');
+}
+
 function routeTemplate(req: Request): string {
   const route = req.route as { path?: unknown } | undefined;
   const routePath = route?.path;
   if (typeof routePath === 'string') {
-    return `${req.baseUrl}${routePath}` || routePath;
+    return `${req.baseUrl || mountPath(req, routePath)}${routePath}`;
   }
   if (req.path === '/health' || req.path === '/metrics') return req.path;
   return 'unmatched';

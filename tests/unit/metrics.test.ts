@@ -157,4 +157,16 @@ describe('metrics', () => {
     expect(response.body.data.status).toBe('ok');
     expect(response.headers['x-ratelimit-limit']).toBeUndefined();
   });
+
+  it('labels a failed request with the full route template', async () => {
+    const { app } = await loadApp('scrape-token');
+
+    // The mocked database has no match model, so the handler fails.
+    await request(app).get('/api/v1/matches/some-id');
+    const scrape = await request(app).get('/metrics').set('Authorization', 'Bearer scrape-token');
+
+    expect(scrape.text).toContain(
+      'http_requests_total{route="/api/v1/matches/:id",status_class="5xx"} 1',
+    );
+  });
 });

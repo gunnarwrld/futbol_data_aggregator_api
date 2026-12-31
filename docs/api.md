@@ -25,7 +25,8 @@ List filters: leagues `country`, `season`; teams `name`; matches `leagueId`, `te
 
 Match `status` is one of `SCHEDULED`, `TIMED`, `LIVE`, `IN_PLAY`, `PAUSED`, `EXTRA_TIME`,
 `PENALTY_SHOOTOUT`, `SUSPENDED`, `POSTPONED`, `CANCELLED`, `AWARDED`, `FINISHED`. `LIVE` remains for
-older rows. `homeScore` and `awayScore` are `null` when the match has no score yet.
+older rows. Any other value answers `400`, both as a filter and when a match is written. `homeScore` and
+`awayScore` are `null` when the match has no score yet.
 
 ## Data status
 

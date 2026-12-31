@@ -70,7 +70,9 @@ const matchListSchema = z.object({ matches: z.array(z.unknown()) });
 async function readJson(response: Response): Promise<unknown> {
   try {
     return await response.json();
-  } catch {
+  } catch (err) {
+    // The time limit also covers the body. A timeout here is retried like any other.
+    if (isTimeoutError(err)) throw err;
     return undefined;
   }
 }
@@ -112,9 +114,9 @@ async function get<T>(path: string, schema: z.ZodType<T>): Promise<T> {
         headers: { 'X-Auth-Token': config.FOOTBALL_DATA_API_KEY },
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
+      const body = await readJson(response);
       const durationSeconds = Number(process.hrtime.bigint() - started) / 1e9;
       observeFootballDataResponse(path, response.status, durationSeconds, response.headers);
-      const body = await readJson(response);
 
       if (!response.ok) {
         const reason = errorBodySchema.safeParse(body).data?.message;

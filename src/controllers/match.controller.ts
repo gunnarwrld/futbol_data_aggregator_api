@@ -1,8 +1,29 @@
 import { type Request, type Response } from 'express';
 import { matchService } from '../services/match.service.js';
+import {
+  isMatchStatus,
+  MATCH_STATUSES,
+  type MatchStatus,
+} from '../integrations/footballDataMatch.js';
+import { AppError } from '../utils/AppError.js';
 import { apiResponse } from '../utils/apiResponse.js';
 import { catchAsync } from '../utils/catchAsync.js';
 import { invalidateCache } from '../middleware/cache.js';
+
+/** `Match.status` is a database enum, so an unknown value has to stop here with a 400. */
+function readStatus(value: unknown): MatchStatus | undefined {
+  if (value === undefined || value === '') return undefined;
+  if (isMatchStatus(value)) return value;
+  throw AppError.badRequest(`status must be one of: ${MATCH_STATUSES.join(', ')}`);
+}
+
+/** Checks the status of a match to write. A missing status is left to the database. */
+function checkBodyStatus(body: unknown): void {
+  if (typeof body !== 'object' || body === null || !('status' in body)) return;
+  if (typeof body.status === 'string' && !isMatchStatus(body.status)) {
+    throw AppError.badRequest(`status must be one of: ${MATCH_STATUSES.join(', ')}`);
+  }
+}
 
 export const matchController = {
   findAll: catchAsync(async (req: Request, res: Response): Promise<void> => {
@@ -17,7 +38,7 @@ export const matchController = {
     const filters = {
       leagueId: req.query.leagueId as string | undefined,
       teamId: req.query.teamId as string | undefined,
-      status: req.query.status as string | undefined,
+      status: readStatus(req.query.status),
       startDate: req.query.startDate ? new Date(req.query.startDate as string) : undefined,
       endDate: req.query.endDate ? new Date(req.query.endDate as string) : undefined,
     };
@@ -44,6 +65,7 @@ export const matchController = {
   }),
 
   create: catchAsync(async (req: Request, res: Response): Promise<void> => {
+    checkBodyStatus(req.body);
     const match = await matchService.create(req.body as Parameters<typeof matchService.create>[0]);
     await invalidateCache('matches:*');
     apiResponse.created(res, match);
@@ -51,6 +73,7 @@ export const matchController = {
 
   update: catchAsync(async (req: Request, res: Response): Promise<void> => {
     const id = req.params.id as string;
+    checkBodyStatus(req.body);
     const match = await matchService.update(
       id,
       req.body as Parameters<typeof matchService.update>[1],

@@ -195,6 +195,18 @@ describe('footballData client', () => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
+    it('retries when the time runs out while the body is still arriving', async () => {
+      const timeout = new Error('The operation was aborted due to timeout');
+      timeout.name = 'TimeoutError';
+      const stalled = new Response('{}', { status: 200 });
+      vi.spyOn(stalled, 'json').mockRejectedValue(timeout);
+      fetchMock.mockResolvedValueOnce(stalled);
+      respond({ teams: [{ id: 57 }] });
+
+      await expect(settle(footballData.getTeams(2021))).resolves.toEqual([{ id: 57 }]);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
     it('waits for Retry-After but not longer than the cap', async () => {
       fetchMock.mockResolvedValueOnce(
         new Response(JSON.stringify({ message: 'unavailable' }), {

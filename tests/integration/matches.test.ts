@@ -170,4 +170,36 @@ describe('matches API', () => {
       `,
     ).rejects.toThrow();
   });
+
+  it('answers 400 with the known statuses when the status filter is not one of them', async () => {
+    const unknown = await request(app).get('/api/v1/matches?status=NOPE');
+
+    expect(unknown.status).toBe(400);
+    expect(unknown.body.error.code).toBe('BAD_REQUEST');
+    expect(unknown.body.error.message).toContain('POSTPONED');
+
+    const repeated = await request(app).get('/api/v1/matches?status=LIVE&status=FINISHED');
+    expect(repeated.status).toBe(400);
+  });
+
+  it('treats an empty status filter as no filter', async () => {
+    await seedMatch('SCHEDULED');
+
+    const response = await request(app).get('/api/v1/matches?status=');
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toHaveLength(1);
+  });
+
+  it('answers 400 when a match is written with an unknown status', async () => {
+    const { match } = await seedMatch('SCHEDULED');
+    const headers = await apiKeyHeader();
+
+    const response = await request(app)
+      .put(`/api/v1/matches/${match.id}`)
+      .set(headers)
+      .send({ status: 'NOPE' });
+
+    expect(response.status).toBe(400);
+  });
 });
