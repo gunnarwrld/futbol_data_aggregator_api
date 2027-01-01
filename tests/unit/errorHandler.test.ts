@@ -95,6 +95,37 @@ describe('errorHandler', () => {
     if (fragment) expect(body.error.message).toContain(fragment);
   });
 
+  it('maps a PostgreSQL 18 restrict violation like a foreign key error', () => {
+    // Shape of DriverAdapterError from @prisma/adapter-pg for SQLSTATE 23001.
+    const err = Object.assign(new Error('violates RESTRICT setting of foreign key constraint'), {
+      name: 'DriverAdapterError',
+      cause: { originalCode: '23001', kind: 'postgres', code: '23001', severity: 'ERROR' },
+    });
+    const res = mockRes();
+    errorHandler(err, req, res, next);
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toEqual({
+      success: false,
+      error: {
+        message: 'Foreign key constraint failed',
+        code: 'FOREIGN_KEY_ERROR',
+        statusCode: 400,
+      },
+    });
+  });
+
+  it('keeps other unmapped database errors as 500', () => {
+    const err = Object.assign(new Error('division by zero'), {
+      name: 'DriverAdapterError',
+      cause: { originalCode: '22012', kind: 'postgres', code: '22012', severity: 'ERROR' },
+    });
+    const res = mockRes();
+    errorHandler(err, req, res, next);
+
+    expect(res.statusCode).toBe(500);
+  });
+
   it('formats a ZodError that bypassed the validation middleware', () => {
     const parsed = z.object({ name: z.string().min(1) }).safeParse({});
     if (parsed.success) throw new Error('expected a zod failure');
@@ -233,7 +264,12 @@ describe('errorHandler database failures', () => {
 
   it('still maps duplicate and unknown Prisma codes to 409 and 500', () => {
     const duplicate = statusRes();
-    errorHandler(new PrismaClientKnownRequestError('P2002', { target: 'externalId' }), req, duplicate, next);
+    errorHandler(
+      new PrismaClientKnownRequestError('P2002', { target: 'externalId' }),
+      req,
+      duplicate,
+      next,
+    );
 
     const unknown = statusRes();
     errorHandler(new PrismaClientKnownRequestError('P9999'), req, unknown, next);

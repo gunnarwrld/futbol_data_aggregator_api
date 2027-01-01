@@ -1,5 +1,6 @@
 import { prisma } from '../config/database.js';
 import { type PaginationOptions, type PaginatedResult } from '../types/index.js';
+import { stableOrderBy } from '../utils/stableOrder.js';
 import { type Match, type Prisma } from '@prisma/client';
 import { LIVE_LIST_STATUSES, type MatchStatus } from '../integrations/footballDataMatch.js';
 
@@ -34,7 +35,7 @@ export const matchRepository = {
         where,
         skip: (options.page - 1) * options.limit,
         take: options.limit,
-        orderBy: { [options.sortBy]: options.sortOrder },
+        orderBy: stableOrderBy(options),
         include: {
           homeTeam: { select: { id: true, name: true, shortName: true } },
           awayTeam: { select: { id: true, name: true, shortName: true } },

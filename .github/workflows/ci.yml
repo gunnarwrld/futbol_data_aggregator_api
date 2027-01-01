@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:18-alpine # same major version as production
         env:
           POSTGRES_USER: futbol
           POSTGRES_PASSWORD: futbol

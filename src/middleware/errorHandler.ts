@@ -1,6 +1,6 @@
 import { type Request, type Response, type NextFunction } from 'express';
 import { AppError } from '../utils/AppError.js';
-import { isTransientDatabaseError } from '../utils/databaseErrors.js';
+import { isRestrictViolation, isTransientDatabaseError } from '../utils/databaseErrors.js';
 import { logger } from '../config/logger.js';
 import { config } from '../config/index.js';
 import { type ApiErrorResponse } from '../types/index.js';
@@ -70,6 +70,15 @@ export const errorHandler = (
 
     res.setHeader('Retry-After', '5');
     res.status(503).json(response);
+    return;
+  }
+
+  /* ── Delete blocked by related rows (PostgreSQL 18) ───── */
+  if (isRestrictViolation(err)) {
+    const mapped = mapPrismaError({ code: 'P2003' });
+    logger.warn({ err }, 'Delete blocked by related rows');
+    const response: ApiErrorResponse = { success: false, error: mapped };
+    res.status(mapped.statusCode).json(response);
     return;
   }
 
