@@ -10,6 +10,7 @@ export interface SyncCounts {
 /** `skipped` means there was nothing to do, so no request was made. */
 export interface SyncResult extends SyncCounts {
   skipped: boolean;
+  databaseChecked?: boolean;
 }
 
 export const SKIPPED_SYNC: Readonly<SyncResult> = { synced: 0, errors: 0, skipped: true };

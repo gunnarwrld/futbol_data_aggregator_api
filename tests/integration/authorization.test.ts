@@ -1,11 +1,37 @@
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { prisma } from '../../src/config/database.js';
+import { describe, expect, it, vi } from 'vitest';
 import { app } from '../../src/app.js';
 import { apiKeyHeader } from './fixtures.js';
 
 const MISSING_ID = '00000000-0000-4000-8000-000000000077';
 
 describe('API key requirement', () => {
+  it('returns the database outage response on keyed reads and writes', async () => {
+    const auth = await apiKeyHeader();
+    const lookup = vi
+      .spyOn(prisma.apiKey, 'findUnique')
+      .mockRejectedValue(Object.assign(new Error('unavailable'), { code: 'P1001' }));
+    try {
+      for (const call of [
+        request(app).get('/api/v1/leagues'),
+        request(app).post('/api/v1/leagues').send({}),
+      ]) {
+        const response = await call.set(auth).expect(503).expect('Retry-After', '5');
+        expect(response.body).toEqual({
+          success: false,
+          error: {
+            code: 'DATABASE_UNAVAILABLE',
+            statusCode: 503,
+            message: 'Database is temporarily unavailable. Retry shortly.',
+          },
+        });
+      }
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+
   it('keeps public reads anonymous', async () => {
     const paths = [
       '/health',

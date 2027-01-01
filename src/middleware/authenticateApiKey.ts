@@ -10,6 +10,7 @@ declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
+      apiKeyLookupFailed?: boolean;
       apiKey?: {
         id: string;
         name: string;
@@ -79,7 +80,7 @@ export async function authenticateApiKey(
 
     next();
   } catch (err) {
-    logger.error({ err }, 'API key authentication error');
-    next();
+    req.apiKeyLookupFailed = true;
+    next(err);
   }
 }

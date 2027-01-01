@@ -51,6 +51,24 @@ describe('status API', () => {
     });
   });
 
+  it('clears a live error without changing the last refresh', async () => {
+    const at = new Date(Date.now() - 60_000);
+    for (const job of ['leagues', 'teams', 'matches', 'live-matches'] as const) {
+      await syncStatusRepository.recordSuccess(job, at, { synced: 1, errors: 0 });
+    }
+    await syncStatusRepository.recordFailure('live-matches', new Date(), 'INTERNAL_ERROR', {
+      synced: 0,
+      errors: 0,
+    });
+    expect((await request(app).get('/api/v1/status')).body.data.upToDate).toBe(false);
+    await syncStatusRepository.clearError('live-matches');
+    expect(await jobStatus('live-matches')).toMatchObject({
+      lastError: null,
+      lastSuccessAt: at.toISOString(),
+    });
+    expect((await request(app).get('/api/v1/status')).body.data.upToDate).toBe(true);
+  });
+
   it('records a first attempt that fails', async () => {
     await syncStatusRepository.recordFailure('teams', new Date(), 'PROVIDER_ERROR', {
       synced: 0,

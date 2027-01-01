@@ -95,7 +95,7 @@ export async function initializeWorkers(): Promise<void> {
 
   /* ── Live Match Sync Worker ──────────────────────────── */
   const liveMatchWorker = createWorker('sync-live-matches', async () => {
-    await runSyncJob('live-matches', () => syncLiveMatchesService.syncLive());
+    await runSyncJob('live-matches', (setRetry) => syncLiveMatchesService.syncLive(setRetry));
   });
   workers.push(liveMatchWorker);
 

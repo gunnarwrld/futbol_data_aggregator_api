@@ -36,8 +36,10 @@ Football data provided by the Football-Data.org API.
   `tests/integration/status.test.ts`. → [Data status](docs/api.md#data-status)
 - **Score push.** Score and status changes go out as `match:update` on the Socket.io path
   `/api/v1/realtime`, to the `match:<id>` and `live-matches` rooms.
-  The broadcasts are proved by `tests/unit/syncLiveMatches.service.test.ts`; no test connects a real
-  Socket.io client or covers the subscribe events.
+  Send `subscribe:match` or `unsubscribe:match` with a match UUID, or `subscribe:live-matches` or
+  `unsubscribe:live-matches` without a payload. Each socket gets 50 match rooms and 20 subscription
+  events per 10 seconds. Optional callbacks receive `{ ok: true }` or `{ ok: false, code }` with
+  `INVALID_MATCH_ID`, `TOO_MANY_SUBSCRIPTIONS` or `RATE_LIMITED`. Delivery stays on one instance.
 - **API keys and rate limits.** Reads are public, writes need an API key and key administration needs an
   admin key. Keys are stored as SHA-256 hashes. A Redis sliding window allows 50 requests an hour per IP
   without a key, and 1,000 (standard) or 5,000 (premium) per key, or a custom limit set when the key is
@@ -141,7 +143,9 @@ Husky runs `npm test` before each commit and Commitlint checks each message.
 - `Match.status` stores the football-data.org status. Older rows may still be `LIVE`. A match with no score
   yet has `homeScore` and `awayScore` null.
 - The Railway Postgres sleeps when idle, so the first request after a pause can be slow or return a 503.
-- Socket.io allows any origin, and no test covers a real client connection.
+- Socket.io accepts any origin by default. Set `CORS_ORIGINS` to comma-separated browser origins.
+  Clients without an Origin header can connect. Each instance allows 5,000 sockets, up to 100 per
+  client address (found with `TRUST_PROXY_HOPS`), and messages up to 10,000 bytes.
 - The single-run guarantee across several API instances comes from BullMQ's Redis-backed schedulers; no
   test runs more than one instance.
 

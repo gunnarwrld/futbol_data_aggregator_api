@@ -150,7 +150,10 @@ describe('sync quota', () => {
     it('waits when the database has none of the watched leagues', async () => {
       vi.mocked(prisma.league.findMany).mockResolvedValue([]);
 
-      await expect(syncLiveMatchesService.syncLive()).resolves.toEqual(SKIPPED);
+      await expect(syncLiveMatchesService.syncLive()).resolves.toEqual({
+        ...SKIPPED,
+        databaseChecked: true,
+      });
       await expect(syncLiveMatchesService.syncLive()).resolves.toEqual(SKIPPED);
 
       expect(prisma.league.findMany).toHaveBeenCalledTimes(1);
@@ -160,7 +163,10 @@ describe('sync quota', () => {
     it('waits when nothing is live or about to start', async () => {
       vi.mocked(prisma.match.findFirst).mockResolvedValue(null);
 
-      await expect(syncLiveMatchesService.syncLive()).resolves.toEqual(SKIPPED);
+      await expect(syncLiveMatchesService.syncLive()).resolves.toEqual({
+        ...SKIPPED,
+        databaseChecked: true,
+      });
       await expect(syncLiveMatchesService.syncLive()).resolves.toEqual(SKIPPED);
 
       expect(prisma.match.findFirst).toHaveBeenCalledTimes(1);
@@ -192,7 +198,10 @@ describe('sync quota', () => {
     it('does not poll when the only match in the window is POSTPONED', async () => {
       vi.mocked(prisma.match.findFirst).mockResolvedValue(null);
 
-      await expect(syncLiveMatchesService.syncLive()).resolves.toEqual(SKIPPED);
+      await expect(syncLiveMatchesService.syncLive()).resolves.toEqual({
+        ...SKIPPED,
+        databaseChecked: true,
+      });
 
       expect(prisma.match.findFirst).toHaveBeenCalledWith(
         expect.objectContaining({

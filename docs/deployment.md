@@ -17,6 +17,7 @@ value is missing or invalid.
 | `LOG_LEVEL` | no | `info` | Pino level |
 | `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX_REQUESTS` | no | `900000`, `100` | Only the unmounted limiter; no effect on live limits |
 | `TRUST_PROXY_HOPS` | no | `0` | Proxy hops trusted for the client IP. `0` ignores `X-Forwarded-For`. Never treat this as `true`: a spoofed header would get a new rate-limit bucket. On Railway set `1` only after checking the real hop count |
+| `CORS_ORIGINS` | no | unset | Comma-separated browser origins that may open Socket.io connections. Unset accepts any origin. The REST API is not affected |
 | `METRICS_TOKEN` | no | unset | Bearer token for `GET /metrics`. Unset keeps the route closed with 404 |
 
 Prisma 7 uses the `pg` driver adapter. The connection string is read from `DATABASE_URL` in

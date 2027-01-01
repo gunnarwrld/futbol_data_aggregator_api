@@ -294,6 +294,34 @@ describe('invalidateCache', () => {
     expect(del).not.toHaveBeenCalled();
   });
 
+  it('bypasses a failed family until a version bump succeeds', async () => {
+    mockCacheReads({ cached: JSON.stringify({ success: true, data: 'old' }) });
+    const read = async (prefix: string): Promise<unknown> => {
+      const res = createRes();
+      const next = vi.fn();
+      await cacheMiddleware(30, prefix)(
+        { method: 'GET', originalUrl: '/api/v1/' + prefix } as Request,
+        res as unknown as Response,
+        next,
+      );
+      if (prefix.startsWith('matches') && res.headers.get('X-Cache') !== 'HIT')
+        expect(next).toHaveBeenCalledOnce();
+      return res.headers.get('X-Cache');
+    };
+    set.mockRejectedValue(new Error('down'));
+    await invalidateCache('matches:*');
+    expect(await read('matches:live')).toBe('BYPASS');
+    expect(await read('matches')).toBe('BYPASS');
+    expect(set).toHaveBeenCalledTimes(2);
+    expect(await read('teams')).toBe('HIT');
+    set.mockResolvedValue('OK');
+    await invalidateCache('matches:*');
+    mockCacheReads({ cached: null });
+    expect(await read('matches')).toBe('MISS');
+    mockCacheReads({ cached: JSON.stringify({ success: true, data: 'new' }) });
+    expect(await read('matches:live')).toBe('HIT');
+  });
+
   it('swallows Redis errors', async () => {
     set.mockRejectedValue(new Error('set failed'));
 

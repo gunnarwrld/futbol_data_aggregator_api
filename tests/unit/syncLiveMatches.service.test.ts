@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { prisma } from '../../src/config/database.js';
 import { getSocketIO } from '../../src/config/socket.js';
 import type * as FootballDataModule from '../../src/integrations/footballData.js';
@@ -6,10 +6,15 @@ import { footballData } from '../../src/integrations/footballData.js';
 import { invalidateCache } from '../../src/middleware/cache.js';
 import { livePollGate } from '../../src/services/livePollGate.js';
 import { syncLiveMatchesService } from '../../src/services/syncLiveMatches.service.js';
+import { runSyncJob } from '../../src/services/syncJob.js';
 import { providerMatch } from './footballDataFixtures.js';
 
 const emit = vi.fn();
 const to = vi.fn(() => ({ emit }));
+
+vi.mock('../../src/repositories/syncStatus.repository.js', () => ({
+  syncStatusRepository: { recordSuccess: vi.fn(), recordFailure: vi.fn() },
+}));
 
 vi.mock('../../src/config/database.js', () => ({
   prisma: {
@@ -32,7 +37,14 @@ vi.mock('../../src/middleware/cache.js', () => ({
 vi.mock('../../src/config/socket.js', () => ({ getSocketIO: vi.fn() }));
 
 function storedMatch(externalId: number, status: string, homeScore: number, awayScore: number) {
-  return { id: `match-${externalId}`, externalId, status, homeScore, awayScore };
+  return {
+    matchDate: new Date('2026-12-26T15:00:00Z'),
+    id: `match-${externalId}`,
+    externalId,
+    status,
+    homeScore,
+    awayScore,
+  };
 }
 
 describe('syncLiveMatchesService', () => {
@@ -45,6 +57,40 @@ describe('syncLiveMatchesService', () => {
     vi.mocked(prisma.match.update).mockResolvedValue({} as never);
     vi.mocked(getSocketIO).mockReturnValue({ to } as never);
     vi.mocked(invalidateCache).mockResolvedValue();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('reuses the provider response when the stored match lookup times out', async () => {
+    vi.useFakeTimers();
+    vi.mocked(footballData.getMatchesBetween).mockResolvedValue([
+      providerMatch({ id: 77, status: 'IN_PLAY' }),
+    ]);
+    vi.mocked(prisma.match.findMany)
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValue([]);
+    const run = runSyncJob('live-matches', syncLiveMatchesService.syncLive);
+    await vi.runAllTimersAsync();
+    await run;
+    expect(footballData.getMatchesBetween).toHaveBeenCalledTimes(1);
+    expect(prisma.match.findMany).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates cached dates without broadcasting a date-only move', async () => {
+    const utcDate = '2026-12-27T15:00:00Z';
+    vi.mocked(footballData.getMatchesBetween).mockResolvedValue([
+      providerMatch({ id: 77, status: 'TIMED', utcDate }),
+    ]);
+    vi.mocked(prisma.match.findMany).mockResolvedValue([storedMatch(77, 'TIMED', 0, 0)] as never);
+    await syncLiveMatchesService.syncLive();
+    expect(prisma.match.update).toHaveBeenCalledWith({
+      where: { id: 'match-77' },
+      data: { matchDate: new Date(utcDate), status: 'TIMED', homeScore: 0, awayScore: 0 },
+    });
+    expect(invalidateCache).toHaveBeenCalledWith('matches:*');
+    expect(emit).not.toHaveBeenCalled();
   });
 
   it('stores and broadcasts a new score', async () => {
@@ -63,7 +109,12 @@ describe('syncLiveMatchesService', () => {
 
     expect(prisma.match.update).toHaveBeenCalledWith({
       where: { id: 'match-77' },
-      data: { status: 'IN_PLAY', homeScore: 1, awayScore: 0 },
+      data: {
+        matchDate: new Date('2026-12-26T15:00:00Z'),
+        status: 'IN_PLAY',
+        homeScore: 1,
+        awayScore: 0,
+      },
     });
     const update = { matchId: 'match-77', status: 'IN_PLAY', homeScore: 1, awayScore: 0 };
     expect(to.mock.calls).toEqual([['match:match-77'], ['live-matches']]);
@@ -84,7 +135,12 @@ describe('syncLiveMatchesService', () => {
 
     expect(prisma.match.update).toHaveBeenCalledWith({
       where: { id: 'match-77' },
-      data: { status: 'FINISHED', homeScore: 2, awayScore: 1 },
+      data: {
+        matchDate: new Date('2026-12-26T15:00:00Z'),
+        status: 'FINISHED',
+        homeScore: 2,
+        awayScore: 1,
+      },
     });
     expect(emit).toHaveBeenCalledWith(
       'match:update',
