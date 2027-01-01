@@ -8,6 +8,9 @@ export const MAX_CACHE_KEY_LENGTH = 512;
 
 const VERSION_KEY_PREFIX = 'cachever:';
 
+// Local to this process. An older in-flight bump cannot clear a newer failure.
+const bypass = new Map<string, symbol>();
+
 /**
  * A body is an error envelope when the API reports failure.
  * Those must never be stored: the cache only keeps the JSON body, so a
@@ -233,6 +236,13 @@ export const cacheMiddleware = (
       return;
     }
 
+    const family = cacheFamily(keyPrefix);
+    if (bypass.has(family)) {
+      res.setHeader('X-Cache', 'BYPASS');
+      next();
+      return;
+    }
+
     let cacheKey = `${keyPrefix}:${req.originalUrl}`;
 
     try {
@@ -240,6 +250,11 @@ export const cacheMiddleware = (
       cacheKey = buildCacheKey(keyPrefix, req, version, allowedQueryParams);
       const cached = await redis.get(cacheKey);
 
+      if (bypass.has(family)) {
+        res.setHeader('X-Cache', 'BYPASS');
+        next();
+        return;
+      }
       if (cached) {
         const parsed: unknown = JSON.parse(cached);
 
@@ -292,14 +307,20 @@ export async function invalidateCache(pattern: string): Promise<void> {
   const started = Date.now();
   const family = cacheFamily(pattern);
 
-  try {
-    const version = freshVersion();
-    await redis.set(versionRedisKey(family), version);
-    logger.debug(
-      { pattern, family, version, durationMs: Date.now() - started },
-      'Cache invalidated',
-    );
-  } catch (err) {
-    logger.error({ err, pattern }, 'Cache invalidation error');
+  const token = Symbol();
+  bypass.set(family, token);
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const version = freshVersion();
+      await redis.set(versionRedisKey(family), version);
+      if (bypass.get(family) === token) bypass.delete(family);
+      logger.debug(
+        { pattern, family, version, durationMs: Date.now() - started },
+        'Cache invalidated',
+      );
+      return;
+    } catch (err) {
+      if (attempt === 2) logger.error({ err, pattern }, 'Cache invalidation error');
+    }
   }
 }

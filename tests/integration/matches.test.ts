@@ -4,6 +4,8 @@ import { syncLiveMatchesService } from '../../src/services/syncLiveMatches.servi
 import { livePollGate } from '../../src/services/livePollGate.js';
 import { providerMatch } from '../unit/footballDataFixtures.js';
 import { describe, expect, it, vi } from 'vitest';
+import { redis } from '../../src/config/redis.js';
+import { invalidateCache } from '../../src/middleware/cache.js';
 import { prisma } from '../../src/config/database.js';
 import { app } from '../../src/app.js';
 import { apiKeyHeader, createLeague, createMatch, createTeam } from './fixtures.js';
@@ -126,6 +128,30 @@ describe('matches API', () => {
 
     const cachedDetail = await request(app).get(`/api/v1/matches/${included.id}`);
     expect(cachedDetail.headers['x-cache']).toBe('HIT');
+  });
+
+  it('returns a saved score when Redis rejects both version writes', async () => {
+    const { match } = await seedMatch('LIVE');
+    const auth = await apiKeyHeader();
+    const path = '/api/v1/matches/' + match.id;
+    await request(app).get(path).expect(200);
+    await request(app).get(path).expect('X-Cache', 'HIT');
+    const failure = new Error('version write failed');
+    const set = vi
+      .spyOn(redis, 'set')
+      .mockRejectedValueOnce(failure)
+      .mockRejectedValueOnce(failure);
+    try {
+      await request(app).put(path).set(auth).send({ homeScore: 3 }).expect(200);
+      expect(set).toHaveBeenCalledWith('cachever:matches', expect.any(String));
+      const fresh = await request(app).get(path).expect('X-Cache', 'BYPASS');
+      expect(fresh.body.data.homeScore).toBe(3);
+    } finally {
+      set.mockRestore();
+      await invalidateCache('matches:*');
+    }
+    await request(app).get(path).expect('X-Cache', 'MISS');
+    await request(app).get(path).expect('X-Cache', 'HIT');
   });
 
   it('creates and updates a match through the HTTP API', async () => {
