@@ -23,6 +23,9 @@ All routes except `/health` live under `/api/v1`. List responses are
 List filters: leagues `country`, `season`; teams `name`; matches `leagueId`, `teamId`, `status`,
 `startDate`, `endDate`; players `teamId`, `position`.
 
+Deleting a league that has matches, a team that has players, matches or events, or a match that has events
+answers `400` with the code `FOREIGN_KEY_ERROR`; delete those rows first.
+
 Match `status` is one of `SCHEDULED`, `TIMED`, `LIVE`, `IN_PLAY`, `PAUSED`, `EXTRA_TIME`,
 `PENALTY_SHOOTOUT`, `SUSPENDED`, `POSTPONED`, `CANCELLED`, `AWARDED`, `FINISHED`. `LIVE` remains for
 older rows. Any other value answers `400`, both as a filter and when a match is written. `homeScore` and

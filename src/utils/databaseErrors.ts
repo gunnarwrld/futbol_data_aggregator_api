@@ -52,6 +52,19 @@ function hasTransientCode(value: unknown): boolean {
 }
 
 /**
+ * PostgreSQL 18 reports a delete blocked by `ON DELETE RESTRICT` as 23001
+ * (restrict_violation); older versions used 23503. Prisma 7.8 only translates
+ * 23503 to P2003, so 23001 arrives as an untranslated DriverAdapterError.
+ */
+const RESTRICT_VIOLATION = '23001';
+
+export function isRestrictViolation(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const cause = (err as { cause?: unknown }).cause;
+  return (readString(cause, 'originalCode') ?? readString(cause, 'code')) === RESTRICT_VIOLATION;
+}
+
+/**
  * Whether `err` is a transient database connectivity failure.
  * Walks `cause`, Prisma `meta.driverAdapterError`, and driver `originalCode`.
  */
