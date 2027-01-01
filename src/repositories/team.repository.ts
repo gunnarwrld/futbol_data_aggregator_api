@@ -1,5 +1,6 @@
 import { prisma } from '../config/database.js';
 import { type PaginationOptions, type PaginatedResult } from '../types/index.js';
+import { stableOrderBy } from '../utils/stableOrder.js';
 import { type Team, type Prisma } from '@prisma/client';
 
 export const teamRepository = {
@@ -18,7 +19,7 @@ export const teamRepository = {
         where,
         skip: (options.page - 1) * options.limit,
         take: options.limit,
-        orderBy: { [options.sortBy]: options.sortOrder },
+        orderBy: stableOrderBy(options),
       }),
       prisma.team.count({ where }),
     ]);
