@@ -27,7 +27,6 @@ import {
   type SyncCounts,
   type SyncResult,
 } from './syncFailure.js';
-
 import type { SetRetry } from './syncJob.js';
 
 interface MatchUpdate {

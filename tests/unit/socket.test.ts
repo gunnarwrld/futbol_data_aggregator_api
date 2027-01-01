@@ -1,13 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { createServer } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import request from 'supertest';
 import { afterEach, expect, it, vi } from 'vitest';
 import { logger } from '../../src/config/logger.js';
 import { initializeSocket } from '../../src/config/socket.js';
 
-const settings: { NODE_ENV: string; CORS_ORIGINS?: string } = vi.hoisted(() => ({
+const settings: {
+  NODE_ENV: string;
+  CORS_ORIGINS?: string;
+  TRUST_PROXY_HOPS: number;
+} = vi.hoisted(() => ({
   NODE_ENV: 'production',
+  TRUST_PROXY_HOPS: 0,
   CORS_ORIGINS: 'https://one.test, https://two.test',
 }));
 vi.mock('../../src/config/index.js', () => ({ config: settings }));
@@ -103,3 +108,39 @@ it('checks origins on the engine handshake', async () => {
     await io.close();
   }
 });
+
+/** Opens a real polling session and returns the answer to the namespace connect packet. */
+async function connectFrom(server: Server, forwardedFor: string): Promise<string> {
+  const path = '/api/v1/realtime/?EIO=4&transport=polling';
+  const open = await request(server).get(path).set('X-Forwarded-For', forwardedFor).expect(200);
+  const { sid } = JSON.parse(open.text.slice(1)) as { sid: string };
+  await request(server).post(`${path}&sid=${sid}`).type('text/plain').send('40').expect(200);
+  return (await request(server).get(`${path}&sid=${sid}`).expect(200)).text;
+}
+
+it.each([
+  { hops: 1, other: 'accepted', reason: 'counts each client behind the trusted proxy' },
+  { hops: 0, other: 'refused', reason: 'ignores a forged header without a trusted proxy' },
+])(
+  '$reason',
+  async ({ hops, other }) => {
+    settings.TRUST_PROXY_HOPS = hops;
+    const server = createServer();
+    const io = initializeSocket(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      for (let i = 0; i < 100; i++) {
+        // Only the last hop is written by the proxy. The client can forge the first one.
+        expect(await connectFrom(server, `10.0.0.${i}, 203.0.113.1`)).toMatch(/^40/);
+      }
+      expect(await connectFrom(server, '10.0.1.1, 203.0.113.1')).toContain('TOO_MANY_CONNECTIONS');
+      const answer = await connectFrom(server, '203.0.113.2');
+      if (other === 'accepted') expect(answer).toMatch(/^40/);
+      else expect(answer).toContain('TOO_MANY_CONNECTIONS');
+    } finally {
+      settings.TRUST_PROXY_HOPS = 0;
+      await io.close();
+    }
+  },
+  30_000,
+);

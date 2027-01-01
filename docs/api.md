@@ -104,7 +104,7 @@ With `0`, `X-Forwarded-For` is ignored. With `1`, only the last hop counts. Do n
 | match detail | 60 s |
 | `/matches/live` | 30 s |
 
-Responses carry `X-Cache: HIT` or `MISS`. Only 2xx success bodies are stored. If Redis fails, requests are
+Responses carry `X-Cache: HIT`, `MISS` or `BYPASS`. Only 2xx success bodies are stored. If Redis fails, requests are
 served without the cache.
 
 - **Keys.** A key holds the resource's version, the path and the sorted query, so parameter order does not
@@ -122,6 +122,11 @@ Socket.io listens on path `/api/v1/realtime` (any origin by default, configurabl
 |---|---|
 | `subscribe:match` (match id) / `unsubscribe:match` | join or leave room `match:<id>` |
 | `subscribe:live-matches` / `unsubscribe:live-matches` | join or leave room `live-matches` |
+
+A match id must be a UUID. Each socket may join 50 match rooms and send 20 of these events per 10 seconds.
+An optional callback receives `{ ok: true }`, or `{ ok: false, code }` with `INVALID_MATCH_ID`,
+`TOO_MANY_SUBSCRIPTIONS` or `RATE_LIMITED`. An address may hold 100 connections; the next one gets the
+connection error `TOO_MANY_CONNECTIONS`.
 
 The live sync job emits `match:update` with `{ matchId, homeScore, awayScore, status }` to both rooms when the
 score or status of a match changes, including when it finishes. `homeScore` and `awayScore` may be `null`.
@@ -141,3 +146,9 @@ socket.on("match:update", ({ matchId, homeScore, awayScore, status }) => { /* ..
 Resource GET and HEAD handlers retry once, after 2 seconds, when Postgres or Prisma reports a transient
 connection error. A second failure returns `503 DATABASE_UNAVAILABLE` with `Retry-After: 5`. Writes are never
 retried. The API-key routes don't use this retry.
+A request with an API key that cannot be looked up during an outage gets the same 503, on reads too.
+
+## Request bodies
+
+JSON and form bodies may hold 16 KiB. A larger one gets `413 PAYLOAD_TOO_LARGE`, and malformed JSON gets
+`400 BAD_REQUEST`. Both count against the rate limit.

@@ -1,10 +1,24 @@
 import { Server as SocketIOServer } from 'socket.io';
-import type { Server as HttpServer } from 'node:http';
+import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import { z } from 'zod';
 import { config } from './index.js';
 import { logger } from './logger.js';
 
 let io: SocketIOServer | null = null;
+
+/**
+ * The client address under the same hop rule that Express applies to `req.ip`.
+ * Without it, every client behind a reverse proxy would share one connection limit.
+ */
+function clientAddress(req: IncomingMessage, peer: string): string {
+  const hops = config.TRUST_PROXY_HOPS;
+  const header = req.headers['x-forwarded-for'];
+  if (hops === 0 || !header) return peer;
+  const forwarded = String(header)
+    .split(',')
+    .map((address) => address.trim());
+  return forwarded.at(-hops) ?? forwarded[0] ?? peer;
+}
 
 /**
  * Initialize the Socket.io server.
@@ -36,7 +50,7 @@ export function initializeSocket(server: HttpServer): SocketIOServer {
 
   const connections = new Map<string, number>();
   io.use((socket, next) => {
-    const address = socket.handshake.address;
+    const address = clientAddress(socket.request, socket.handshake.address);
     const count = connections.get(address) ?? 0;
     if (count >= 100 || socket.nsp.sockets.size >= 5000) {
       next(new Error('TOO_MANY_CONNECTIONS'));

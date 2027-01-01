@@ -113,7 +113,10 @@ describe('authenticateApiKey', () => {
         .expect(503)
         .expect('Retry-After', '5');
       expect(response.body.error.code).toBe('DATABASE_UNAVAILABLE');
-      expect(warn).toHaveBeenCalledWith({ stage: 'apiKeyLookup' }, 'Transient database error');
+      expect(warn).toHaveBeenCalledWith(
+        { stage: 'apiKeyLookup', errorName: 'Error', errorCode: 'P1001' },
+        'Transient database error',
+      );
     } finally {
       warn.mockRestore();
     }

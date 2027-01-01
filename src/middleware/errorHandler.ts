@@ -22,8 +22,11 @@ export const errorHandler = (
   res: Response,
   _next: NextFunction,
 ): void => {
-  // A database diagnostic from key validation can contain the lookup hash.
-  const logFields = req.apiKeyLookupFailed ? { stage: 'apiKeyLookup' } : { err };
+  // A database diagnostic from key validation can contain the lookup hash, so only its name and
+  // code are logged.
+  const logFields = req.apiKeyLookupFailed
+    ? { stage: 'apiKeyLookup', errorName: err.name, errorCode: (err as { code?: unknown }).code }
+    : { err };
 
   /* ── Operational Errors (expected) ───────────────────── */
   if (err instanceof AppError) {

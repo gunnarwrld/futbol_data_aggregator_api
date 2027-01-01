@@ -144,7 +144,7 @@ Husky runs `npm test` before each commit and Commitlint checks each message.
 - The Railway Postgres sleeps when idle, so the first request after a pause can be slow or return a 503.
 - Socket.io accepts any origin by default. Set `CORS_ORIGINS` to comma-separated browser origins.
   Clients without an Origin header can connect. Each instance allows 5,000 sockets, up to 100 per
-  peer address (shared behind a proxy), and messages up to 10,000 bytes.
+  client address (found with `TRUST_PROXY_HOPS`), and messages up to 10,000 bytes.
 - The single-run guarantee across several API instances comes from BullMQ's Redis-backed schedulers; no
   test runs more than one instance.
 
