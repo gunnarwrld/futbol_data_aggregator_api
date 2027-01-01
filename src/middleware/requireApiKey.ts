@@ -5,7 +5,7 @@ import { type NextFunction, type Request, type Response } from 'express';
  *
  * Mount this on writes and key administration. Public reads do not use it.
  * An invalid key is rejected earlier by `authenticateApiKey`. This middleware
- * covers a missing key, and a provided key whose lookup failed open.
+ * also rejects a missing key.
  */
 export function requireApiKey(req: Request, res: Response, next: NextFunction): void {
   if (req.apiKey) {

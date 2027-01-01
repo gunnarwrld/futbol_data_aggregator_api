@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { type NextFunction, type Request, type Response } from 'express';
+import express from 'express';
+import request from 'supertest';
+import { logger } from '../../src/config/logger.js';
+import { errorHandler } from '../../src/middleware/errorHandler.js';
 import { apiKeyService } from '../../src/services/apiKey.service.js';
 import { authenticateApiKey } from '../../src/middleware/authenticateApiKey.js';
 
@@ -96,16 +100,40 @@ describe('authenticateApiKey', () => {
     expect(next).toHaveBeenCalledOnce();
   });
 
-  it('fails open without granting a tier when validation throws', async () => {
-    validate.mockRejectedValue(new Error('database down'));
-    const next = vi.fn();
-    const req = { headers: { 'x-api-key': 'fda_valid' } } as unknown as Request;
-    const res = createRes();
-
-    await authenticateApiKey(req, res, next as NextFunction);
-
-    expect(req.apiKey).toBeUndefined();
-    expect(res.statusCode).toBe(0);
-    expect(next).toHaveBeenCalledOnce();
+  it('sends a 503 without logging the lookup error details', async () => {
+    const app = express();
+    app.use(authenticateApiKey);
+    app.use(errorHandler);
+    const warn = vi.spyOn(logger, 'warn');
+    validate.mockRejectedValue(Object.assign(new Error('lookup diagnostic'), { code: 'P1001' }));
+    try {
+      const response = await request(app)
+        .get('/')
+        .set('x-api-key', 'test')
+        .expect(503)
+        .expect('Retry-After', '5');
+      expect(response.body.error.code).toBe('DATABASE_UNAVAILABLE');
+      expect(warn).toHaveBeenCalledWith({ stage: 'apiKeyLookup' }, 'Transient database error');
+    } finally {
+      warn.mockRestore();
+    }
   });
+
+  it.each([Object.assign(new Error('unavailable'), { code: 'P1001' }), new Error('unexpected')])(
+    'forwards a lookup failure without granting a tier: %s',
+    async (failure) => {
+      validate.mockRejectedValue(failure);
+      const next = vi.fn();
+      const req = { headers: { 'x-api-key': 'fda_valid' } } as unknown as Request;
+      const res = createRes();
+
+      await authenticateApiKey(req, res, next as NextFunction);
+
+      expect(req.apiKey).toBeUndefined();
+      expect(res.statusCode).toBe(0);
+      expect(req.apiKeyLookupFailed).toBe(true);
+      expect(next).toHaveBeenCalledWith(failure);
+      expect(next).toHaveBeenCalledOnce();
+    },
+  );
 });

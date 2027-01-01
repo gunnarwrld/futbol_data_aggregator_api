@@ -18,10 +18,13 @@ import { type ApiErrorResponse } from '../types/index.js';
  */
 export const errorHandler = (
   err: Error,
-  _req: Request,
+  req: Request,
   res: Response,
   _next: NextFunction,
 ): void => {
+  // A database diagnostic from key validation can contain the lookup hash.
+  const logFields = req.apiKeyLookupFailed ? { stage: 'apiKeyLookup' } : { err };
+
   /* ── Operational Errors (expected) ───────────────────── */
   if (err instanceof AppError) {
     const errorBody: ApiErrorResponse['error'] = {
@@ -40,9 +43,9 @@ export const errorHandler = (
     };
 
     if (err.statusCode >= 500) {
-      logger.error({ err }, 'Operational server error');
+      logger.error(logFields, 'Operational server error');
     } else {
-      logger.warn({ err }, 'Operational client error');
+      logger.warn(logFields, 'Operational client error');
     }
 
     res.status(err.statusCode).json(response);
@@ -51,7 +54,7 @@ export const errorHandler = (
 
   /* ── Transient database failures (wake-up, timeout) ──── */
   if (isTransientDatabaseError(err)) {
-    logger.warn({ err }, 'Transient database error');
+    logger.warn(logFields, 'Transient database error');
 
     const response: ApiErrorResponse = {
       success: false,
@@ -81,7 +84,7 @@ export const errorHandler = (
       },
     };
 
-    logger.warn({ err, prismaCode: prismaError.code }, 'Prisma error');
+    logger.warn({ ...logFields, prismaCode: prismaError.code }, 'Prisma error');
     res.status(mapped.statusCode).json(response);
     return;
   }
@@ -99,13 +102,13 @@ export const errorHandler = (
       },
     };
 
-    logger.warn({ err }, 'Validation error');
+    logger.warn(logFields, 'Validation error');
     res.status(422).json(response);
     return;
   }
 
   /* ── Unexpected Errors (bugs) ────────────────────────── */
-  logger.error({ err }, 'Unexpected error');
+  logger.error(logFields, 'Unexpected error');
 
   const errorBody: ApiErrorResponse['error'] = {
     message: config.NODE_ENV === 'production' ? 'Internal server error' : err.message,
