@@ -1,4 +1,4 @@
-import express from 'express';
+import express, { type ErrorRequestHandler } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
@@ -22,14 +22,15 @@ import { httpMetricsMiddleware, metricsHandler } from './config/metrics.js';
  * 1. Security headers (helmet)
  * 2. CORS
  * 3. Compression
- * 4. Body parsing
+ * 4. HTTP metrics
  * 5. Request logging
- * 6. Health check (exempt from auth and rate limiting so probes stay cheap)
- * 7. API Key Authentication (extracts x-api-key → req.apiKey)
- * 8. Sliding Window Rate Limiting (Redis-backed, tier-aware)
- * 9. API routes
- * 10. 404 catch-all
- * 11. Global error handler
+ * 6. Health and metrics endpoints (exempt from API key auth and rate limiting)
+ * 7. API key authentication
+ * 8. Sliding window rate limiting (Redis-backed, tier-aware)
+ * 9. JSON and form parsing
+ * 10. API routes
+ * 11. 404 catch-all
+ * 12. Global error handler
  */
 const app = express();
 
@@ -52,10 +53,7 @@ app.use(
 /* ── 3. Compression ──────────────────────────────────────── */
 app.use(compression());
 
-/* ── 4. Body Parsing ─────────────────────────────────────── */
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
-
+/* ── 4. HTTP Metrics ─────────────────────────────────────── */
 app.use(httpMetricsMiddleware);
 
 /* ── 5. Request Logging ──────────────────────────────────── */
@@ -82,7 +80,7 @@ app.use(
   }),
 );
 
-/* ── 6. Health Check ─────────────────────────────────────── */
+/* ── 6. Health and Metrics ─────────────────────────────────────── */
 // Registered before auth and the rate limiter. Orchestrators poll this
 // often; counting those probes against the anonymous 50 req/hour budget
 // marks a healthy process as rate-limited.
@@ -108,15 +106,36 @@ app.use(authenticateApiKey);
 /* ── 8. Sliding Window Rate Limiting (Redis-backed) ──────── */
 app.use(slidingWindowRateLimiter);
 
-/* ── 9. API Routes ───────────────────────────────────────── */
+/* ── 9. Body Parsing ─────────────────────────────────────── */
+const bodyLimit = '16kb';
+app.use(express.json({ limit: bodyLimit }));
+app.use(express.urlencoded({ extended: true, limit: bodyLimit }));
+
+// Keep raw request bodies out of parser error logs and responses.
+const handleBodyError: ErrorRequestHandler = (err: unknown, _req, _res, next) => {
+  if (err instanceof Error && 'type' in err) {
+    if (err.type === 'entity.too.large' || err.type === 'parameters.too.many') {
+      next(new AppError('Request body too large', 413, 'PAYLOAD_TOO_LARGE'));
+      return;
+    }
+    if (err.type === 'entity.parse.failed') {
+      next(AppError.badRequest('Malformed request body'));
+      return;
+    }
+  }
+  next(err);
+};
+app.use(handleBodyError);
+
+/* ── 10. API Routes ───────────────────────────────────────── */
 app.use('/api', apiRouter);
 
-/* ── 10. 404 Catch-All ───────────────────────────────────── */
+/* ── 11. 404 Catch-All ───────────────────────────────────── */
 app.all(/.*/, (req, _res, next) => {
   next(AppError.notFound(`Route ${req.method} ${req.originalUrl}`));
 });
 
-/* ── 11. Global Error Handler ────────────────────────────── */
+/* ── 12. Global Error Handler ────────────────────────────── */
 app.use(errorHandler);
 
 export { app };
