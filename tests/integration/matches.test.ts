@@ -1,5 +1,9 @@
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { footballData } from '../../src/integrations/footballData.js';
+import { syncLiveMatchesService } from '../../src/services/syncLiveMatches.service.js';
+import { livePollGate } from '../../src/services/livePollGate.js';
+import { providerMatch } from '../unit/footballDataFixtures.js';
+import { describe, expect, it, vi } from 'vitest';
 import { prisma } from '../../src/config/database.js';
 import { app } from '../../src/app.js';
 import { apiKeyHeader, createLeague, createMatch, createTeam } from './fixtures.js';
@@ -33,6 +37,32 @@ async function seedMatch(
 }
 
 describe('matches API', () => {
+  it('refreshes cached date filters after a kickoff moves', async () => {
+    const { league, match } = await seedMatch('SCHEDULED');
+    const now = Date.now();
+    const utcDate = new Date(now + 86_400_000).toISOString();
+    await prisma.league.update({ where: { id: league.id }, data: { externalId: 2021 } });
+    await prisma.match.update({
+      where: { id: match.id },
+      data: { externalId: 77, matchDate: new Date(now) },
+    });
+    const path = '/api/v1/matches?startDate=' + utcDate;
+    expect((await request(app).get(path)).body.data).toHaveLength(0);
+    const provider = vi
+      .spyOn(footballData, 'getMatchesBetween')
+      .mockResolvedValue([providerMatch({ id: 77, status: 'SCHEDULED', score: [1, 0], utcDate })]);
+    livePollGate.clear();
+    try {
+      await syncLiveMatchesService.syncLive();
+      expect((await request(app).get(path)).body.data).toMatchObject([
+        { id: match.id, matchDate: utcDate },
+      ]);
+    } finally {
+      provider.mockRestore();
+      livePollGate.clear();
+    }
+  });
+
   it('returns live, in-play, and paused matches with their latest events', async () => {
     await seedMatch('LIVE', 12);
     await seedMatch('IN_PLAY');

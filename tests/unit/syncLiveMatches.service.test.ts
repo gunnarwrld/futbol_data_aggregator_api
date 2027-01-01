@@ -37,7 +37,14 @@ vi.mock('../../src/middleware/cache.js', () => ({
 vi.mock('../../src/config/socket.js', () => ({ getSocketIO: vi.fn() }));
 
 function storedMatch(externalId: number, status: string, homeScore: number, awayScore: number) {
-  return { id: `match-${externalId}`, externalId, status, homeScore, awayScore };
+  return {
+    matchDate: new Date('2026-12-26T15:00:00Z'),
+    id: `match-${externalId}`,
+    externalId,
+    status,
+    homeScore,
+    awayScore,
+  };
 }
 
 describe('syncLiveMatchesService', () => {
@@ -71,6 +78,21 @@ describe('syncLiveMatchesService', () => {
     expect(prisma.match.findMany).toHaveBeenCalledTimes(2);
   });
 
+  it('invalidates cached dates without broadcasting a date-only move', async () => {
+    const utcDate = '2026-12-27T15:00:00Z';
+    vi.mocked(footballData.getMatchesBetween).mockResolvedValue([
+      providerMatch({ id: 77, status: 'TIMED', utcDate }),
+    ]);
+    vi.mocked(prisma.match.findMany).mockResolvedValue([storedMatch(77, 'TIMED', 0, 0)] as never);
+    await syncLiveMatchesService.syncLive();
+    expect(prisma.match.update).toHaveBeenCalledWith({
+      where: { id: 'match-77' },
+      data: { matchDate: new Date(utcDate), status: 'TIMED', homeScore: 0, awayScore: 0 },
+    });
+    expect(invalidateCache).toHaveBeenCalledWith('matches:*');
+    expect(emit).not.toHaveBeenCalled();
+  });
+
   it('stores and broadcasts a new score', async () => {
     vi.mocked(footballData.getMatchesBetween).mockResolvedValue([
       providerMatch({ id: 77, status: 'IN_PLAY', score: [1, 0] }),
@@ -87,7 +109,12 @@ describe('syncLiveMatchesService', () => {
 
     expect(prisma.match.update).toHaveBeenCalledWith({
       where: { id: 'match-77' },
-      data: { status: 'IN_PLAY', homeScore: 1, awayScore: 0 },
+      data: {
+        matchDate: new Date('2026-12-26T15:00:00Z'),
+        status: 'IN_PLAY',
+        homeScore: 1,
+        awayScore: 0,
+      },
     });
     const update = { matchId: 'match-77', status: 'IN_PLAY', homeScore: 1, awayScore: 0 };
     expect(to.mock.calls).toEqual([['match:match-77'], ['live-matches']]);
@@ -108,7 +135,12 @@ describe('syncLiveMatchesService', () => {
 
     expect(prisma.match.update).toHaveBeenCalledWith({
       where: { id: 'match-77' },
-      data: { status: 'FINISHED', homeScore: 2, awayScore: 1 },
+      data: {
+        matchDate: new Date('2026-12-26T15:00:00Z'),
+        status: 'FINISHED',
+        homeScore: 2,
+        awayScore: 1,
+      },
     });
     expect(emit).toHaveBeenCalledWith(
       'match:update',

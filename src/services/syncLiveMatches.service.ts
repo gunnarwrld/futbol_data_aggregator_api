@@ -47,29 +47,36 @@ function broadcast(update: MatchUpdate): void {
   }
 }
 
-/** Writes and broadcasts the matches whose score or status differs from the stored row. */
+/** Store changed kickoffs and broadcast only score or status changes. */
 async function storeChanges(matches: ProviderMatch[]): Promise<SyncCounts> {
   let synced = 0;
   let errors = 0;
 
   const storedMatches = await prisma.match.findMany({
     where: { externalId: { in: matches.map((match) => match.externalId) } },
-    select: { id: true, externalId: true, status: true, homeScore: true, awayScore: true },
+    select: {
+      id: true,
+      externalId: true,
+      matchDate: true,
+      status: true,
+      homeScore: true,
+      awayScore: true,
+    },
   });
   const storedByExternalId = new Map(storedMatches.map((match) => [match.externalId, match]));
 
-  for (const { externalId, status, homeScore, awayScore } of matches) {
+  for (const { externalId, matchDate, status, homeScore, awayScore } of matches) {
     const stored = storedByExternalId.get(externalId);
     if (!stored) continue;
 
-    const unchanged =
+    const sameScoreAndStatus =
       stored.status === status && stored.homeScore === homeScore && stored.awayScore === awayScore;
-    if (unchanged) continue;
+    if (sameScoreAndStatus && stored.matchDate.getTime() === matchDate.getTime()) continue;
 
     try {
       await prisma.match.update({
         where: { id: stored.id },
-        data: { status, homeScore, awayScore },
+        data: { matchDate, status, homeScore, awayScore },
       });
       synced++;
     } catch (err) {
@@ -78,7 +85,7 @@ async function storeChanges(matches: ProviderMatch[]): Promise<SyncCounts> {
       continue;
     }
 
-    broadcast({ matchId: stored.id, status, homeScore, awayScore });
+    if (!sameScoreAndStatus) broadcast({ matchId: stored.id, status, homeScore, awayScore });
   }
 
   return { synced, errors };
