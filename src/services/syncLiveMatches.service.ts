@@ -28,6 +28,8 @@ import {
   type SyncResult,
 } from './syncFailure.js';
 
+import type { SetRetry } from './syncJob.js';
+
 interface MatchUpdate {
   matchId: string;
   status: string;
@@ -105,7 +107,7 @@ async function storeChanges(matches: ProviderMatch[]): Promise<SyncCounts> {
  */
 export const syncLiveMatchesService = {
   /** @throws SyncFailedError when the provider could not be read. */
-  async syncLive(): Promise<SyncResult> {
+  async syncLive(setRetry?: SetRetry): Promise<SyncResult> {
     const leagueIds = config.SYNC_LEAGUE_IDS;
 
     if (leagueIds.length === 0) {
@@ -129,7 +131,7 @@ export const syncLiveMatchesService = {
       observeLiveSyncSkip('no_leagues');
       livePollGate.backoff(LIVE_EMPTY_CATALOG_BACKOFF_MS);
       logger.info('Skipping live match sync: watched leagues are not in the database');
-      return SKIPPED_SYNC;
+      return { ...SKIPPED_SYNC, databaseChecked: true };
     }
 
     const now = Date.now();
@@ -167,7 +169,7 @@ export const syncLiveMatchesService = {
       observeLiveSyncSkip('no_candidate');
       livePollGate.backoff(LIVE_IDLE_BACKOFF_MS);
       logger.debug('Skipping live match sync: no watched match is live or about to start');
-      return SKIPPED_SYNC;
+      return { ...SKIPPED_SYNC, databaseChecked: true };
     }
 
     logger.info({ leagueIds }, 'Starting live match sync');
@@ -199,12 +201,20 @@ export const syncLiveMatchesService = {
       livePollGate.backoff(LIVE_IDLE_BACKOFF_MS);
     }
 
-    const { synced, errors } = await storeChanges(matches);
+    // A database retry after the request must reuse this response, even during backoff.
+    async function persist(): Promise<SyncResult> {
+      const { synced, errors } = await storeChanges(matches);
 
-    if (synced > 0) await invalidateCache('matches:*');
+      if (synced > 0) await invalidateCache('matches:*');
 
-    logger.info({ matches: matches.length, synced, errors, malformed }, 'Live match sync finished');
+      logger.info(
+        { matches: matches.length, synced, errors, malformed },
+        'Live match sync finished',
+      );
 
-    return { synced, errors: errors + malformed, skipped: false };
+      return { synced, errors: errors + malformed, skipped: false };
+    }
+    setRetry?.(persist);
+    return persist();
   },
 };

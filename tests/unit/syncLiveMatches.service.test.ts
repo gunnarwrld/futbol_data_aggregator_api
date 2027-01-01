@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { prisma } from '../../src/config/database.js';
 import { getSocketIO } from '../../src/config/socket.js';
 import type * as FootballDataModule from '../../src/integrations/footballData.js';
@@ -6,10 +6,15 @@ import { footballData } from '../../src/integrations/footballData.js';
 import { invalidateCache } from '../../src/middleware/cache.js';
 import { livePollGate } from '../../src/services/livePollGate.js';
 import { syncLiveMatchesService } from '../../src/services/syncLiveMatches.service.js';
+import { runSyncJob } from '../../src/services/syncJob.js';
 import { providerMatch } from './footballDataFixtures.js';
 
 const emit = vi.fn();
 const to = vi.fn(() => ({ emit }));
+
+vi.mock('../../src/repositories/syncStatus.repository.js', () => ({
+  syncStatusRepository: { recordSuccess: vi.fn(), recordFailure: vi.fn() },
+}));
 
 vi.mock('../../src/config/database.js', () => ({
   prisma: {
@@ -45,6 +50,25 @@ describe('syncLiveMatchesService', () => {
     vi.mocked(prisma.match.update).mockResolvedValue({} as never);
     vi.mocked(getSocketIO).mockReturnValue({ to } as never);
     vi.mocked(invalidateCache).mockResolvedValue();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('reuses the provider response when the stored match lookup times out', async () => {
+    vi.useFakeTimers();
+    vi.mocked(footballData.getMatchesBetween).mockResolvedValue([
+      providerMatch({ id: 77, status: 'IN_PLAY' }),
+    ]);
+    vi.mocked(prisma.match.findMany)
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValue([]);
+    const run = runSyncJob('live-matches', syncLiveMatchesService.syncLive);
+    await vi.runAllTimersAsync();
+    await run;
+    expect(footballData.getMatchesBetween).toHaveBeenCalledTimes(1);
+    expect(prisma.match.findMany).toHaveBeenCalledTimes(2);
   });
 
   it('stores and broadcasts a new score', async () => {

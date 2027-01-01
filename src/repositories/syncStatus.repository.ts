@@ -14,6 +14,13 @@ export const syncStatusRepository = {
     return prisma.syncStatus.findMany();
   },
 
+  async clearError(job: SyncJobName): Promise<void> {
+    await prisma.syncStatus.updateMany({
+      where: { job, lastError: { not: null } },
+      data: { lastError: null },
+    });
+  },
+
   async recordSuccess(job: SyncJobName, at: Date, { synced, errors }: SyncCounts): Promise<void> {
     const data = { lastAttemptAt: at, lastSuccessAt: at, lastError: null, synced, errors };
     await prisma.syncStatus.upsert({ where: { job }, create: { job, ...data }, update: data });

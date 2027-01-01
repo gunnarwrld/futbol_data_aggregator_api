@@ -5,7 +5,7 @@ import { SyncFailedError } from '../../src/services/syncFailure.js';
 import { runSyncJob } from '../../src/services/syncJob.js';
 
 vi.mock('../../src/repositories/syncStatus.repository.js', () => ({
-  syncStatusRepository: { recordSuccess: vi.fn(), recordFailure: vi.fn() },
+  syncStatusRepository: { clearError: vi.fn(), recordSuccess: vi.fn(), recordFailure: vi.fn() },
 }));
 
 const NOW = new Date('2026-12-29T03:00:00Z');
@@ -36,6 +36,49 @@ describe('runSyncJob', () => {
     await runSyncJob('live-matches', async () => ({ synced: 0, errors: 0, skipped: true }));
 
     expect(syncStatusRepository.recordSuccess).not.toHaveBeenCalled();
+    expect(syncStatusRepository.clearError).not.toHaveBeenCalled();
+  });
+
+  it('retries the live database check once and clears an error on a checked skip', async () => {
+    vi.useFakeTimers();
+    const sync = vi.fn().mockRejectedValueOnce(new Error('timeout')).mockResolvedValue({
+      synced: 0,
+      errors: 0,
+      skipped: true,
+      databaseChecked: true,
+    });
+    const run = runSyncJob('live-matches', sync);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(sync).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await run;
+    expect(sync).toHaveBeenCalledTimes(2);
+    expect(syncStatusRepository.clearError).toHaveBeenCalledWith('live-matches');
+    expect(syncStatusRepository.recordSuccess).not.toHaveBeenCalled();
+  });
+
+  it('limits both the live retry and the failure write to two attempts', async () => {
+    vi.useFakeTimers();
+    const timeout = new Error('timeout');
+    const sync = vi.fn().mockRejectedValue(timeout);
+    vi.mocked(syncStatusRepository.recordFailure).mockRejectedValueOnce(timeout);
+    const run = expect(runSyncJob('live-matches', sync)).rejects.toBe(timeout);
+    await vi.runAllTimersAsync();
+    await run;
+    expect(sync).toHaveBeenCalledTimes(2);
+    expect(syncStatusRepository.recordFailure).toHaveBeenCalledTimes(2);
+  });
+
+  it('never retries a provider timeout locally', async () => {
+    const failure = new SyncFailedError(
+      'live-matches',
+      'PROVIDER_ERROR',
+      { synced: 0, errors: 1 },
+      new Error('timeout'),
+    );
+    const sync = vi.fn().mockRejectedValue(failure);
+    await expect(runSyncJob('live-matches', sync)).rejects.toBe(failure);
+    expect(sync).toHaveBeenCalledTimes(1);
   });
 
   it('fails the job without retries when the provider refuses', async () => {
