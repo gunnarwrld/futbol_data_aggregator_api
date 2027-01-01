@@ -1,5 +1,7 @@
 import { Server as SocketIOServer } from 'socket.io';
 import type { Server as HttpServer } from 'node:http';
+import { z } from 'zod';
+import { config } from './index.js';
 import { logger } from './logger.js';
 
 let io: SocketIOServer | null = null;
@@ -11,38 +13,89 @@ let io: SocketIOServer | null = null;
  * @param server - The Node.js HTTP server instance
  */
 export function initializeSocket(server: HttpServer): SocketIOServer {
+  const origins = config.CORS_ORIGINS?.split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+  if (!origins?.length && config.NODE_ENV === 'production') {
+    logger.warn('Socket.io accepts all origins. Set CORS_ORIGINS to restrict access.');
+  }
   io = new SocketIOServer(server, {
+    maxHttpBufferSize: 10_000,
+    pingInterval: 25_000,
+    pingTimeout: 20_000,
+    allowRequest: (req, done) => {
+      const origin = req.headers.origin;
+      done(null, !origins?.length || origin === undefined || origins.includes(origin));
+    },
     cors: {
-      origin: '*', // In production, restrict this to your frontend domains
+      origin: origins?.length ? origins : '*',
       methods: ['GET', 'POST'],
     },
     path: '/api/v1/realtime', // Custom path to avoid conflicts
   });
 
+  const connections = new Map<string, number>();
+  io.use((socket, next) => {
+    const address = socket.handshake.address;
+    const count = connections.get(address) ?? 0;
+    if (count >= 100 || socket.nsp.sockets.size >= 5000) {
+      next(new Error('TOO_MANY_CONNECTIONS'));
+      return;
+    }
+    connections.set(address, count + 1);
+    socket.conn.once('close', () => {
+      const remaining = (connections.get(address) ?? 1) - 1;
+      if (remaining) connections.set(address, remaining);
+      else connections.delete(address);
+    });
+    next();
+  });
+
+  const matchId = z.uuid();
   io.on('connection', (socket) => {
     logger.debug({ socketId: socket.id }, 'Client connected to realtime layer');
 
-    // Allow clients to subscribe to specific match updates
-    socket.on('subscribe:match', (matchId: string) => {
-      void socket.join(`match:${matchId}`);
-      logger.debug({ socketId: socket.id, matchId }, 'Client subscribed to match');
-    });
+    let windowStart = Date.now();
+    let events = 0;
+    for (const action of ['subscribe', 'unsubscribe']) {
+      for (const target of ['match', 'live-matches']) {
+        socket.on(`${action}:${target}`, (...args: unknown[]) => {
+          const ack = args.at(-1);
+          function reply(code?: string): void {
+            if (typeof ack === 'function')
+              (ack as (result: unknown) => void)(code ? { ok: false, code } : { ok: true });
+          }
+          const now = Date.now();
+          if (now - windowStart >= 10_000) {
+            windowStart = now;
+            events = 0;
+          }
+          if (++events > 20) {
+            reply('RATE_LIMITED');
+            return;
+          }
 
-    socket.on('unsubscribe:match', (matchId: string) => {
-      void socket.leave(`match:${matchId}`);
-      logger.debug({ socketId: socket.id, matchId }, 'Client unsubscribed from match');
-    });
-
-    // Global live matches room
-    socket.on('subscribe:live-matches', () => {
-      void socket.join('live-matches');
-      logger.debug({ socketId: socket.id }, 'Client subscribed to global live matches');
-    });
-
-    socket.on('unsubscribe:live-matches', () => {
-      void socket.leave('live-matches');
-      logger.debug({ socketId: socket.id }, 'Client unsubscribed from global live matches');
-    });
+          let room = 'live-matches';
+          if (target === 'match') {
+            const id = matchId.safeParse(args[0]);
+            if (!id.success) {
+              reply('INVALID_MATCH_ID');
+              return;
+            }
+            room = `match:${id.data}`;
+            // Exclude the socket's own room and the optional global feed.
+            const count = socket.rooms.size - 1 - Number(socket.rooms.has('live-matches'));
+            if (action === 'subscribe' && !socket.rooms.has(room) && count >= 50) {
+              reply('TOO_MANY_SUBSCRIPTIONS');
+              return;
+            }
+          }
+          if (action === 'subscribe') void socket.join(room);
+          else void socket.leave(room);
+          reply();
+        });
+      }
+    }
 
     socket.on('disconnect', () => {
       logger.debug({ socketId: socket.id }, 'Client disconnected from realtime layer');

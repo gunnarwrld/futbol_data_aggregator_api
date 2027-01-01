@@ -11,6 +11,7 @@ dotenv.config();
 const envSchema = z.object({
   /* ── Server ────────────────────────────────────────────── */
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+  CORS_ORIGINS: z.string().optional(),
   PORT: z.coerce.number().int().positive().default(3000),
 
   /* ── Database (PostgreSQL via Prisma) ──────────────────── */

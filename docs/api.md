@@ -116,7 +116,7 @@ served without the cache.
 
 ## Real time
 
-Socket.io listens on path `/api/v1/realtime` (any origin is allowed).
+Socket.io listens on path `/api/v1/realtime` (any origin by default, configurable via `CORS_ORIGINS`).
 
 | Client emits | Effect |
 |---|---|
