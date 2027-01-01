@@ -124,9 +124,9 @@ npm run test:integration    # needs PostgreSQL and Redis
 npm run test:coverage       # both suites with coverage thresholds, as CI runs them
 ```
 
-There are 48 test files: 36 unit and 12 integration files that run against real PostgreSQL and Redis.
+There are 49 test files: 36 unit and 13 integration files that run against real PostgreSQL and Redis.
 Coverage thresholds are 90% lines and statements, 85% functions and 80% branches. On PostgreSQL 18,
-282 tests pass with 95.69% statements, 92% branches, 95.81% functions and 96.23% lines covered.
+286 tests pass with 95.69% statements, 92% branches, 95.81% functions and 96.23% lines covered.
 
 [`ci.yml`](.github/workflows/ci.yml) runs on pushes to `main` and on pull requests: lint, typecheck and
 `test:coverage` against PostgreSQL 18 (the production version) and Redis 7 service containers, plus a

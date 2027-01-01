@@ -21,7 +21,8 @@ All routes except `/health` live under `/api/v1`. List responses are
 | `PATCH` | `/api/v1/api-keys/:id/revoke` | admin key | Revoke a key |
 
 List filters: leagues `country`, `season`; teams `name`; matches `leagueId`, `teamId`, `status`,
-`startDate`, `endDate`; players `teamId`, `position`.
+`startDate`, `endDate`; players `teamId`, `position`. Rows with the same `sortBy` value are ordered by `id`, so
+the order is the same on every page.
 
 Deleting a league that has matches, a team that has players, matches or events, or a match that has events
 answers `400` with the code `FOREIGN_KEY_ERROR`; delete those rows first.
