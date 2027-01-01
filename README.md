@@ -110,7 +110,9 @@ npm run dev                 # API, Socket.io and BullMQ workers together
 The API boots with a placeholder key, but sync jobs fail until you use a real one:
 [register for a free football-data.org key](https://www.football-data.org/client/register). With a real key an
 empty database starts to fill right after startup. Environment variables, the first admin key and the Railway
-setup are in [docs/deployment.md](docs/deployment.md).
+setup are in [docs/deployment.md](docs/deployment.md). `TRUST_PROXY_HOPS` defaults to `0`, so a forged
+`X-Forwarded-For` cannot pick a new anonymous rate-limit bucket. Set it to the real hop count only behind a
+trusted proxy.
 
 ## Tests and CI
 
@@ -122,9 +124,9 @@ npm run test:integration    # needs PostgreSQL and Redis
 npm run test:coverage       # both suites with coverage thresholds, as CI runs them
 ```
 
-There are 46 test files: 34 unit and 12 integration files that run against real PostgreSQL and Redis.
-Coverage thresholds are 90% lines and statements, 85% functions and 80% branches. The CI run of commit
-`a54ee10` passed 248 tests with 95.46% statements, 90.73% branches, 94.73% functions and 95.96% lines covered.
+There are 48 test files: 36 unit and 12 integration files that run against real PostgreSQL and Redis.
+Coverage thresholds are 90% lines and statements, 85% functions and 80% branches. With the match status
+change, 280 tests pass with 95.73% statements, 91% branches, 95.78% functions and 96.19% lines covered.
 
 [`ci.yml`](.github/workflows/ci.yml) runs on pushes to `main` and on pull requests: lint, typecheck and
 `test:coverage` against PostgreSQL 16 and Redis 7 service containers, plus a Docker image build.
@@ -135,8 +137,8 @@ Husky runs `npm test` before each commit and Commitlint checks each message.
 - football-data.org's free plan delays scores and has no goals, cards or line-ups, so the sync fills no match
   events or players. Its limit is 10 requests a minute. The app does not count requests itself; it limits them
   by design and stops on a refusal.
-- `Match.status` has three values, so a cancelled match is stored as `FINISHED` and a postponed one as
-  `SCHEDULED`.
+- `Match.status` stores the football-data.org status. Older rows may still be `LIVE`. A match with no score
+  yet has `homeScore` and `awayScore` null.
 - The Railway Postgres sleeps when idle, so the first request after a pause can be slow or return a 503.
 - Socket.io allows any origin, and no test covers a real client connection.
 - The single-run guarantee across several API instances comes from BullMQ's Redis-backed schedulers; no

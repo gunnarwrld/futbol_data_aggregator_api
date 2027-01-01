@@ -9,10 +9,11 @@ All routes except `/health` live under `/api/v1`. List responses are
 | Method | Path | Auth | Notes |
 |---|---|---|---|
 | `GET` | `/health` | none | Liveness. Not authenticated or rate limited |
+| `GET` | `/metrics` | `METRICS_TOKEN` bearer | Prometheus text. 404 when the token is unset; 401 without a matching bearer |
 | `GET` | `/api/v1/status` | optional key | Data source and the last result of each sync job. Not cached |
 | `GET` | `/api/v1/leagues`, `/teams`, `/matches`, `/players` | optional key | Paginated: `page`, `limit` (default 20, max 100), `sortBy`, `sortOrder` |
 | `GET` | `/api/v1/{resource}/:id` | optional key | Detail; a match includes its league, teams and events |
-| `GET` | `/api/v1/matches/live` | optional key | Matches with status `LIVE`, `IN_PLAY` or `PAUSED` |
+| `GET` | `/api/v1/matches/live` | optional key | Matches with status `LIVE`, `IN_PLAY`, `PAUSED`, `EXTRA_TIME`, `PENALTY_SHOOTOUT` or `SUSPENDED` |
 | `POST` | `/api/v1/{resource}` | any valid key | Create |
 | `PUT`, `DELETE` | `/api/v1/{resource}/:id` | any valid key | Update, delete |
 | `POST` | `/api/v1/api-keys` | admin key | Create a key; also limited to 10 requests a minute per IP |
@@ -21,6 +22,11 @@ All routes except `/health` live under `/api/v1`. List responses are
 
 List filters: leagues `country`, `season`; teams `name`; matches `leagueId`, `teamId`, `status`,
 `startDate`, `endDate`; players `teamId`, `position`.
+
+Match `status` is one of `SCHEDULED`, `TIMED`, `LIVE`, `IN_PLAY`, `PAUSED`, `EXTRA_TIME`,
+`PENALTY_SHOOTOUT`, `SUSPENDED`, `POSTPONED`, `CANCELLED`, `AWARDED`, `FINISHED`. `LIVE` remains for
+older rows. Any other value answers `400`, both as a filter and when a match is written. `homeScore` and
+`awayScore` are `null` when the match has no score yet.
 
 ## Data status
 
@@ -84,6 +90,10 @@ adds `Retry-After` and code `RATE_LIMIT_EXCEEDED`. A rejected request is removed
 fails, the limiter lets the request through. `RATE_LIMIT_WINDOW_MS` and `RATE_LIMIT_MAX_REQUESTS` only
 configure an unmounted `express-rate-limit` limiter and do not change these limits.
 
+Anonymous clients are keyed by `req.ip`. `TRUST_PROXY_HOPS` (0 to 5, default 0) is the Express hop count.
+With `0`, `X-Forwarded-For` is ignored. With `1`, only the last hop counts. Do not set trust proxy to
+`true`: a client could spoof the header and take a new bucket.
+
 ## Cache
 
 | Route | TTL |
@@ -114,9 +124,9 @@ Socket.io listens on path `/api/v1/realtime` (any origin is allowed).
 | `subscribe:live-matches` / `unsubscribe:live-matches` | join or leave room `live-matches` |
 
 The live sync job emits `match:update` with `{ matchId, homeScore, awayScore, status }` to both rooms when the
-score or status of a match changes, including when it finishes. The job runs every 5 minutes and the provider's
-free plan delays scores, so this follows a match but is not a real-time feed. Goals and cards are not sent: the
-free plan does not include them.
+score or status of a match changes, including when it finishes. `homeScore` and `awayScore` may be `null`.
+The job runs every 5 minutes and the provider's free plan delays scores, so this follows a match but is not a
+real-time feed. Goals and cards are not sent: the free plan does not include them.
 
 ```javascript
 import { io } from "socket.io-client";

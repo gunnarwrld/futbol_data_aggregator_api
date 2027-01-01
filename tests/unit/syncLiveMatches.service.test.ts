@@ -63,9 +63,9 @@ describe('syncLiveMatchesService', () => {
 
     expect(prisma.match.update).toHaveBeenCalledWith({
       where: { id: 'match-77' },
-      data: { status: 'LIVE', homeScore: 1, awayScore: 0 },
+      data: { status: 'IN_PLAY', homeScore: 1, awayScore: 0 },
     });
-    const update = { matchId: 'match-77', status: 'LIVE', homeScore: 1, awayScore: 0 };
+    const update = { matchId: 'match-77', status: 'IN_PLAY', homeScore: 1, awayScore: 0 };
     expect(to.mock.calls).toEqual([['match:match-77'], ['live-matches']]);
     expect(emit.mock.calls).toEqual([
       ['match:update', update],
@@ -96,13 +96,27 @@ describe('syncLiveMatchesService', () => {
     vi.mocked(footballData.getMatchesBetween).mockResolvedValue([
       providerMatch({ id: 77, status: 'PAUSED', score: [1, 0] }),
     ]);
-    vi.mocked(prisma.match.findMany).mockResolvedValue([storedMatch(77, 'LIVE', 1, 0)] as never);
+    vi.mocked(prisma.match.findMany).mockResolvedValue([storedMatch(77, 'PAUSED', 1, 0)] as never);
 
     await expect(syncLiveMatchesService.syncLive()).resolves.toMatchObject({ synced: 0 });
 
     expect(prisma.match.update).not.toHaveBeenCalled();
     expect(emit).not.toHaveBeenCalled();
     expect(invalidateCache).not.toHaveBeenCalled();
+  });
+
+  it('skips an unknown status and still stores a valid match', async () => {
+    vi.mocked(footballData.getMatchesBetween).mockResolvedValue([
+      providerMatch({ id: 1, status: 'SOMETHING_NEW' }),
+      providerMatch({ id: 2, status: 'IN_PLAY', score: [1, 0] }),
+    ]);
+    vi.mocked(prisma.match.findMany).mockResolvedValue([storedMatch(2, 'TIMED', 0, 0)] as never);
+
+    await expect(syncLiveMatchesService.syncLive()).resolves.toEqual({
+      synced: 1,
+      errors: 1,
+      skipped: false,
+    });
   });
 
   it('looks up only watched, well-formed matches', async () => {

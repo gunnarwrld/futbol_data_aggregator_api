@@ -16,6 +16,8 @@ value is missing or invalid.
 | `NODE_ENV` | no | `development` | `development`, `production` or `test` |
 | `LOG_LEVEL` | no | `info` | Pino level |
 | `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX_REQUESTS` | no | `900000`, `100` | Only the unmounted limiter; no effect on live limits |
+| `TRUST_PROXY_HOPS` | no | `0` | Proxy hops trusted for the client IP. `0` ignores `X-Forwarded-For`. Never treat this as `true`: a spoofed header would get a new rate-limit bucket. On Railway set `1` only after checking the real hop count |
+| `METRICS_TOKEN` | no | unset | Bearer token for `GET /metrics`. Unset keeps the route closed with 404 |
 
 Prisma 7 uses the `pg` driver adapter. The connection string is read from `DATABASE_URL` in
 `src/config/database.ts` and `prisma.config.ts`, not from `schema.prisma`.
@@ -42,6 +44,10 @@ npm run admin:create-key -- "Production admin"   # after migrations; prints the 
 The public deployment runs the Docker image on Railway with managed Postgres and Redis. Idle Railway Postgres
 can sleep; see the database outage handling in [api.md](api.md). Watch the football-data.org limit of
 10 requests a minute when you run more than one environment against the same key: each one runs its own schedulers.
+
+The migration `20261231190000_honest_match_statuses` turns `Match.status` into an enum and allows null
+scores. It keeps every row. `LIVE` stays valid so the previous program can still write during a rolling
+deploy. Unplayed `SCHEDULED` rows stored as 0-0 become null scores. A finished 0-0 stays 0-0.
 
 After a deployment, `GET /api/v1/status` shows whether each sync worked and when. The first sync of an empty
 database starts by itself.

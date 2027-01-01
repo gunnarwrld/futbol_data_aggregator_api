@@ -9,6 +9,8 @@ import { slidingWindowRateLimiter } from './middleware/slidingWindowRateLimiter.
 import { errorHandler } from './middleware/errorHandler.js';
 import { apiRouter } from './routes/index.js';
 import { AppError } from './utils/AppError.js';
+import { config } from './config/index.js';
+import { httpMetricsMiddleware, metricsHandler } from './config/metrics.js';
 
 /**
  * Express application factory.
@@ -31,6 +33,9 @@ import { AppError } from './utils/AppError.js';
  */
 const app = express();
 
+// Hop count only. `true` would trust every X-Forwarded-For value a client sends.
+app.set('trust proxy', config.TRUST_PROXY_HOPS);
+
 /* ── 1. Security Headers ─────────────────────────────────── */
 app.use(helmet());
 
@@ -38,7 +43,6 @@ app.use(helmet());
 app.use(
   cors({
     origin: true,
-    credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Api-Key'],
     maxAge: 86400, // 24 hours
@@ -51,6 +55,8 @@ app.use(compression());
 /* ── 4. Body Parsing ─────────────────────────────────────── */
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+
+app.use(httpMetricsMiddleware);
 
 /* ── 5. Request Logging ──────────────────────────────────── */
 app.use(
@@ -89,6 +95,11 @@ app.get('/health', (_req, res) => {
       uptime: process.uptime(),
     },
   });
+});
+
+// Closed unless METRICS_TOKEN is set. Kept off the anonymous rate limit like /health.
+app.get('/metrics', (req, res, next) => {
+  metricsHandler(req, res).catch(next);
 });
 
 /* ── 7. API Key Authentication ───────────────────────────── */

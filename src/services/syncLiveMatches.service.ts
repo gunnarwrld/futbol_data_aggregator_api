@@ -1,9 +1,16 @@
 import { footballData, isFootballDataRefusal } from '../integrations/footballData.js';
-import { parseProviderMatch, type ProviderMatch } from '../integrations/footballDataMatch.js';
+import {
+  IN_PLAY_STATUSES,
+  LIVE_POLL_STATUSES,
+  parseProviderMatch,
+  STALE_IN_PLAY_STATUSES,
+  type ProviderMatch,
+} from '../integrations/footballDataMatch.js';
 import { invalidateCache } from '../middleware/cache.js';
 import { config } from '../config/index.js';
 import { logger } from '../config/logger.js';
 import { prisma } from '../config/database.js';
+import { observeLiveSyncSkip } from '../config/metrics.js';
 import { getSocketIO } from '../config/socket.js';
 import {
   LIVE_EMPTY_CATALOG_BACKOFF_MS,
@@ -24,8 +31,8 @@ import {
 interface MatchUpdate {
   matchId: string;
   status: string;
-  homeScore: number;
-  awayScore: number;
+  homeScore: number | null;
+  awayScore: number | null;
 }
 
 function broadcast(update: MatchUpdate): void {
@@ -86,11 +93,13 @@ async function storeChanges(matches: ProviderMatch[]): Promise<SyncCounts> {
  * - `SYNC_LEAGUE_IDS` is empty
  * - a backoff window is open (idle, empty database, or a refusal)
  * - none of the watched leagues are stored yet
- * - no watched match is `LIVE` or `SCHEDULED` inside the kickoff window
+ * - no watched match is in play, paused, suspended, scheduled or timed inside the
+ *   kickoff window. A postponed match does not qualify.
  *
- * A match is closed with the final score the provider reports. A `LIVE` row older than
- * the kickoff window is set to `FINISHED` locally, so it cannot stay live for hours
- * when the provider stops answering.
+ * A match is closed with the final score the provider reports. An in-play row older
+ * than the kickoff window is set to `FINISHED` locally, so it cannot stay live for
+ * hours when the provider stops answering. A paused or suspended row is left for the
+ * 6-hour match sync.
  *
  * Schedule: every 5 minutes, with the skips above.
  */
@@ -100,11 +109,13 @@ export const syncLiveMatchesService = {
     const leagueIds = config.SYNC_LEAGUE_IDS;
 
     if (leagueIds.length === 0) {
+      observeLiveSyncSkip('empty_ids');
       logger.info('Skipping live match sync: SYNC_LEAGUE_IDS is empty');
       return SKIPPED_SYNC;
     }
 
     if (livePollGate.shouldSkip()) {
+      observeLiveSyncSkip('backoff');
       logger.debug('Skipping live match sync: backoff window');
       return SKIPPED_SYNC;
     }
@@ -115,6 +126,7 @@ export const syncLiveMatchesService = {
     });
 
     if (leagues.length === 0) {
+      observeLiveSyncSkip('no_leagues');
       livePollGate.backoff(LIVE_EMPTY_CATALOG_BACKOFF_MS);
       logger.info('Skipping live match sync: watched leagues are not in the database');
       return SKIPPED_SYNC;
@@ -128,7 +140,7 @@ export const syncLiveMatchesService = {
     const finishedStale = await prisma.match.updateMany({
       where: {
         leagueId: { in: watchedLeagueIds },
-        status: 'LIVE',
+        status: { in: STALE_IN_PLAY_STATUSES },
         matchDate: { lt: windowStart },
       },
       data: { status: 'FINISHED' },
@@ -145,13 +157,14 @@ export const syncLiveMatchesService = {
     const candidate = await prisma.match.findFirst({
       where: {
         leagueId: { in: watchedLeagueIds },
-        status: { in: ['LIVE', 'SCHEDULED'] },
+        status: { in: LIVE_POLL_STATUSES },
         matchDate: { gte: windowStart, lte: windowEnd },
       },
       select: { id: true },
     });
 
     if (!candidate) {
+      observeLiveSyncSkip('no_candidate');
       livePollGate.backoff(LIVE_IDLE_BACKOFF_MS);
       logger.debug('Skipping live match sync: no watched match is live or about to start');
       return SKIPPED_SYNC;
@@ -180,7 +193,7 @@ export const syncLiveMatchesService = {
     );
     const malformed = parsed.filter((match) => match === null).length;
 
-    if (matches.some((match) => match.status === 'LIVE')) {
+    if (matches.some((match) => IN_PLAY_STATUSES.has(match.status))) {
       livePollGate.clear();
     } else {
       livePollGate.backoff(LIVE_IDLE_BACKOFF_MS);

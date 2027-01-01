@@ -4,7 +4,10 @@ import { prisma } from '../../src/config/database.js';
 import { app } from '../../src/app.js';
 import { apiKeyHeader, createLeague, createMatch, createTeam } from './fixtures.js';
 
-async function seedMatch(status: string, minute?: number) {
+async function seedMatch(
+  status: 'LIVE' | 'IN_PLAY' | 'PAUSED' | 'FINISHED' | 'SCHEDULED',
+  minute?: number,
+) {
   const league = await createLeague();
   const home = await createTeam({ name: `Home ${status}`, shortName: status.slice(0, 3) });
   const away = await createTeam({ name: `Away ${status}`, shortName: `A${status.slice(0, 2)}` });
@@ -132,5 +135,71 @@ describe('matches API', () => {
     expect(fresh.body.data.homeScore).toBe(2);
 
     expect((await request(app).delete(`/api/v1/matches/${id}`).set(auth)).status).toBe(204);
+  });
+
+  it('returns postponed matches and null scores for a match that has not started', async () => {
+    const league = await createLeague();
+    const home = await createTeam({ name: 'Home P', shortName: 'HPO' });
+    const away = await createTeam({ name: 'Away P', shortName: 'APO' });
+    await createMatch({
+      leagueId: league.id,
+      homeTeamId: home.id,
+      awayTeamId: away.id,
+      status: 'POSTPONED',
+      homeScore: null,
+      awayScore: null,
+    });
+
+    const list = await request(app).get('/api/v1/matches?status=POSTPONED');
+    expect(list.status).toBe(200);
+    expect(list.body.data).toHaveLength(1);
+    expect(list.body.data[0]).toEqual(
+      expect.objectContaining({ status: 'POSTPONED', homeScore: null, awayScore: null }),
+    );
+  });
+
+  it('rejects an unknown match status at the database', async () => {
+    const league = await createLeague();
+    const home = await createTeam({ name: 'Home U', shortName: 'HUM' });
+    const away = await createTeam({ name: 'Away U', shortName: 'AUM' });
+
+    await expect(
+      prisma.$executeRaw`
+        INSERT INTO "Match" ("id", "leagueId", "homeTeamId", "awayTeamId", "matchDate", "status", "updatedAt")
+        VALUES ('unknown-status', ${league.id}, ${home.id}, ${away.id}, NOW(), 'NOPE', NOW())
+      `,
+    ).rejects.toThrow();
+  });
+
+  it('answers 400 with the known statuses when the status filter is not one of them', async () => {
+    const unknown = await request(app).get('/api/v1/matches?status=NOPE');
+
+    expect(unknown.status).toBe(400);
+    expect(unknown.body.error.code).toBe('BAD_REQUEST');
+    expect(unknown.body.error.message).toContain('POSTPONED');
+
+    const repeated = await request(app).get('/api/v1/matches?status=LIVE&status=FINISHED');
+    expect(repeated.status).toBe(400);
+  });
+
+  it('treats an empty status filter as no filter', async () => {
+    await seedMatch('SCHEDULED');
+
+    const response = await request(app).get('/api/v1/matches?status=');
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toHaveLength(1);
+  });
+
+  it('answers 400 when a match is written with an unknown status', async () => {
+    const { match } = await seedMatch('SCHEDULED');
+    const headers = await apiKeyHeader();
+
+    const response = await request(app)
+      .put(`/api/v1/matches/${match.id}`)
+      .set(headers)
+      .send({ status: 'NOPE' });
+
+    expect(response.status).toBe(400);
   });
 });

@@ -38,6 +38,7 @@ services:
       REDIS_URL: redis://redis:6379
       FOOTBALL_DATA_API_KEY: ${FOOTBALL_DATA_API_KEY:-your_api_key_here}
       FOOTBALL_DATA_BASE_URL: ${FOOTBALL_DATA_BASE_URL:-https://api.football-data.org/v4}
+      TRUST_PROXY_HOPS: '0'
       LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:
       - '3000:3000'

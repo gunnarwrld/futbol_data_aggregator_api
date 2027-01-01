@@ -1,5 +1,6 @@
 import { UnrecoverableError } from 'bullmq';
 import { logger } from '../config/logger.js';
+import { observeSyncJob } from '../config/metrics.js';
 import { syncStatusRepository } from '../repositories/syncStatus.repository.js';
 import { SyncFailedError, type SyncJobName, type SyncResult } from './syncFailure.js';
 
@@ -20,10 +21,12 @@ async function record(job: SyncJobName, write: () => Promise<void>): Promise<voi
  */
 export async function runSyncJob(job: SyncJobName, sync: () => Promise<SyncResult>): Promise<void> {
   let result: SyncResult;
+  const started = process.hrtime.bigint();
 
   try {
     result = await sync();
   } catch (err) {
+    observeSyncJob(job, 'failed', Number(process.hrtime.bigint() - started) / 1e9);
     const failure = err instanceof SyncFailedError ? err : null;
     const counts = { synced: failure?.synced ?? 0, errors: failure?.errors ?? 0 };
     const code = failure?.code ?? 'INTERNAL_ERROR';
@@ -34,7 +37,12 @@ export async function runSyncJob(job: SyncJobName, sync: () => Promise<SyncResul
     throw err;
   }
 
-  if (result.skipped) return;
+  if (result.skipped) {
+    observeSyncJob(job, 'skipped', Number(process.hrtime.bigint() - started) / 1e9);
+    return;
+  }
+
+  observeSyncJob(job, 'success', Number(process.hrtime.bigint() - started) / 1e9);
 
   const { synced, errors } = result;
   await record(job, () => syncStatusRepository.recordSuccess(job, new Date(), { synced, errors }));
